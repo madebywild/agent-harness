@@ -114,7 +114,7 @@
         "copilot": "09bfcc6a14b83e2192b8673677725c84883ee9cd0c70e45c9ec09daa8f2b2847"
       },
       "registry": "local",
-      "sourceSha256": "7e5b0ce5db45176fa7fc884ea617e76ac568406b8c1d3b630111a0db3c96d153",
+      "sourceSha256": "33d8cdf2a3cb83d6c60e93a6d3d075be2e41fca21d63752002515f1f454f68fc",
       "type": "skill"
     },
     {
@@ -173,8 +173,8 @@
       "type": "subagent"
     }
   ],
-  "generatedAt": "2026-12-01T18:08:15.467Z",
-  "manifestFingerprint": "4db0c5acac38017659b95fa7273200c2292db330bd5eb05ee16d74fb8a1e276c",
+  "generatedAt": "2026-12-01T22:10:41.449Z",
+  "manifestFingerprint": "619cc29bd425e324c8532ca61937553765328d584ee979bdc79a5276350181d2",
   "outputs": [
     {
       "contentSha256": "ab97c433dd8aff83142984834ccf6543ce1d41ddbdd79566879db6c441e33d5e",
@@ -257,7 +257,7 @@
       ]
     },
     {
-      "contentSha256": "093c789aeacc1e3b6b50f43f08fd20a58ee3765ae34802add966d75353d192d1",
+      "contentSha256": "56922ca33251eb9dc443c5359cb8d70d4cc20e281c36804aae2d04e3e64ddb62",
       "ownerEntityIds": [
         "npm-workflow-release"
       ],
@@ -407,7 +407,7 @@
       ]
     },
     {
-      "contentSha256": "093c789aeacc1e3b6b50f43f08fd20a58ee3765ae34802add966d75353d192d1",
+      "contentSha256": "56922ca33251eb9dc443c5359cb8d70d4cc20e281c36804aae2d04e3e64ddb62",
       "ownerEntityIds": [
         "npm-workflow-release"
       ],
@@ -607,7 +607,7 @@
       ]
     },
     {
-      "contentSha256": "093c789aeacc1e3b6b50f43f08fd20a58ee3765ae34802add966d75353d192d1",
+      "contentSha256": "56922ca33251eb9dc443c5359cb8d70d4cc20e281c36804aae2d04e3e64ddb62",
       "ownerEntityIds": [
         "npm-workflow-release"
       ],

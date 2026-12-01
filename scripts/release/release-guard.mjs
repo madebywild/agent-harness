@@ -149,7 +149,7 @@ function inspectPackageVersion(packageName, version) {
   const output = `${lookup.stdout}\n${lookup.stderr}`;
   if (/\bE401\b/.test(output) || /\bE403\b/.test(output)) {
     fail(
-      `Registry auth failed while checking ${packageName}@${version}. Ensure NODE_AUTH_TOKEN/NPM_TOKEN has read access.`,
+      `Registry auth failed while checking ${packageName}@${version}. Check read access to the configured registry.`,
     );
   }
 
@@ -197,7 +197,7 @@ async function assertPackageVersionExists(packageName, version) {
 
     if (isAuthError) {
       fail(
-        `Registry auth failed while verifying ${packageName}@${version}. Ensure NODE_AUTH_TOKEN/NPM_TOKEN has read access.`,
+        `Registry auth failed while verifying ${packageName}@${version}. Check read access to the configured registry.`,
       );
     }
 
