@@ -2,7 +2,7 @@ import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { parseRegistryManifest } from "@madebywild/agent-harness-manifest";
-import matter from "gray-matter";
+import { parseFrontmatter } from "./frontmatter.js";
 import { readPresetPackageFromDir } from "./preset-packages.js";
 import type { Diagnostic, PresetDefinition, RegistryValidationOptions, RegistryValidationResult } from "./types.js";
 import {
@@ -273,7 +273,15 @@ async function validateCategoryEntities(spec: CategoryValidationSpec, diagnostic
         continue;
       }
 
-      const data = matter(text).data as Record<string, unknown>;
+      let data: Record<string, unknown>;
+      try {
+        data = parseFrontmatter(text).data;
+      } catch (issue) {
+        diagnostics.push(
+          error(codes.invalid, issue instanceof Error ? issue.message : "Invalid YAML frontmatter", requiredRel),
+        );
+        continue;
+      }
       if (requireFrontmatter) {
         if (typeof data.name !== "string" || data.name.trim().length === 0) {
           diagnostics.push(

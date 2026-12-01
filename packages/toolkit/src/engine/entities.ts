@@ -5,20 +5,16 @@ import type { ProviderId } from "@madebywild/agent-harness-manifest";
 import { DEFAULT_REGISTRY_ID, providerIdSchema } from "@madebywild/agent-harness-manifest";
 import { fetchEntityFromRegistry } from "../entity-registries.js";
 import {
-  defaultCommandOverridePath,
   defaultCommandSourcePath,
-  defaultHookOverridePath,
   defaultHookSourcePath,
-  defaultMcpOverridePath,
   defaultMcpSourcePath,
-  defaultPromptSectionOverridePath,
   defaultPromptSectionSourcePath,
   defaultSettingsSourcePath,
   defaultSkillImportMetadataPath,
   defaultSkillOverridePath,
   defaultSkillSourcePath,
-  defaultSubagentOverridePath,
   defaultSubagentSourcePath,
+  entityOverridePath,
   resolveHarnessPaths,
 } from "../paths.js";
 import { listFilesRecursively, removeIfExists, writeLock, writeManifest } from "../repository.js";
@@ -41,6 +37,8 @@ import {
   sha256,
   stableStringify,
   withSingleTrailingNewline,
+  workspacePathStat,
+  writeFileAtomic,
 } from "../utils.js";
 import {
   readLockOrDefault,
@@ -71,17 +69,10 @@ export async function ensureOverrideFiles(
 }> {
   const overrides: Partial<Record<ProviderId, string>> = {};
   const overrideShaByProvider: Partial<Record<ProviderId, string>> = {};
-  const defaultOverridePath: Record<Exclude<EntityType, "settings">, (id: string, p: ProviderId) => string> = {
-    prompt_section: (id, p) => defaultPromptSectionOverridePath(id, p),
-    skill: (id, p) => defaultSkillOverridePath(id, p),
-    mcp_config: (id, p) => defaultMcpOverridePath(id, p),
-    subagent: (id, p) => defaultSubagentOverridePath(id, p),
-    hook: (id, p) => defaultHookOverridePath(id, p),
-    command: (id, p) => defaultCommandOverridePath(id, p),
-  };
+  const entity = { type: entityType, id: entityId, overrides: existing };
 
   for (const provider of providerIdSchema.options) {
-    const overridePath = existing?.[provider] ?? defaultOverridePath[entityType](entityId, provider);
+    const overridePath = entityOverridePath(entity, provider);
     overrides[provider] = overridePath;
 
     const absolute = path.join(cwd, overridePath);
@@ -139,22 +130,26 @@ export async function readCurrentSourceSha(cwd: string, entity: AgentsManifest["
     return sha256(text);
   }
 
-  const skillRoot = path.join(cwd, `.harness/src/skills/${entity.id}`);
-  const files = await loadSkillSourceHashes(skillRoot);
+  const skillDir = canonicalSkillDir(entity);
+  const sidecars = new Set(Object.values(entity.overrides ?? {}).map((file) => path.posix.relative(skillDir, file)));
+  const files = await loadSkillSourceHashes(path.join(cwd, skillDir), sidecars);
   return computeSkillSourceSha(files);
 }
 
-export async function loadSkillSourceHashes(skillRootAbs: string): Promise<Array<{ path: string; sha256: string }>> {
+export async function loadSkillSourceHashes(
+  skillRootAbs: string,
+  sidecars = new Set<string>(),
+): Promise<Array<{ path: string; sha256: string }>> {
   const files = await listFilesRecursively(skillRootAbs);
   const output: Array<{ path: string; sha256: string }> = [];
 
   for (const filePath of files) {
     const relativePath = normalizeRelativePath(path.relative(skillRootAbs, filePath).replace(/\\/g, "/"));
-    if (isSkillOverrideFile(relativePath)) {
+    if (isSkillOverrideFile(relativePath) || sidecars.has(relativePath)) {
       continue;
     }
 
-    const content = await fs.readFile(filePath, "utf8");
+    const content = await fs.readFile(filePath);
     output.push({ path: relativePath, sha256: sha256(content) });
   }
 
@@ -193,6 +188,7 @@ export async function materializeFetchedEntity(
   cwd: string,
   entity: AgentsManifest["entities"][number],
   fetched: Awaited<ReturnType<typeof fetchEntityFromRegistry>>,
+  force = false,
 ): Promise<void> {
   if (entity.type === "prompt_section" && fetched.type === "prompt_section") {
     const sourceAbs = path.join(cwd, entity.sourcePath);
@@ -237,27 +233,7 @@ export async function materializeFetchedEntity(
   }
 
   if (entity.type === "skill" && fetched.type === "skill") {
-    const skillRootAbs = path.join(cwd, `.harness/src/skills/${entity.id}`);
-    await fs.mkdir(skillRootAbs, { recursive: true });
-
-    const existingFiles = await listFilesRecursively(skillRootAbs);
-    const incomingSet = new Set(fetched.files.map((file) => file.path));
-
-    for (const existingFile of existingFiles) {
-      const relativePath = normalizeRelativePath(path.relative(skillRootAbs, existingFile).replace(/\\/g, "/"));
-      if (isSkillOverrideFile(relativePath)) {
-        continue;
-      }
-      if (!incomingSet.has(relativePath)) {
-        await fs.rm(existingFile, { force: true });
-      }
-    }
-
-    for (const file of fetched.files) {
-      const absolute = path.join(skillRootAbs, file.path);
-      await ensureParentDir(absolute);
-      await fs.writeFile(absolute, file.content, "utf8");
-    }
+    await installSkillFiles(cwd, entity, fetched.files, { replace: true, refreshOverrides: force });
     return;
   }
 
@@ -340,12 +316,205 @@ export async function addPromptSectionEntity(
   });
 }
 
+type SkillFile = { path: string; content: string; mode?: number; encoding?: "utf8" | "base64" };
+
+type SkillEntity = Extract<AgentsManifest["entities"][number], { type: "skill" }>;
+
+function canonicalSkillDir(entity: SkillEntity): string {
+  validateEntityId(entity.id, "skill");
+  const source = defaultSkillSourcePath(entity.id);
+  if (entity.sourcePath !== source) throw new Error(`SKILL_SOURCE_INVALID: Expected '${source}'`);
+  return path.posix.dirname(source);
+}
+
+const portableSkillPath = (file: string) => file.normalize("NFC").toLowerCase();
+
+async function stageSkillFiles(
+  cwd: string,
+  skillDir: string,
+  staged: string,
+  incoming: readonly SkillFile[],
+  localOverrides: Set<string>,
+  {
+    replaceExisting,
+    registryOverrides,
+    refreshOverrides,
+  }: { replaceExisting: boolean; registryOverrides: Map<string, string>; refreshOverrides?: boolean },
+) {
+  const target = path.join(cwd, skillDir);
+  // Redirecting a provider's override in the manifest opts out of its bundled default.
+  const files = incoming.filter((file) => {
+    const relative = normalizeRelativePath(file.path);
+    const configuredOverride = registryOverrides.get(relative);
+    return !configuredOverride || configuredOverride === path.posix.join(skillDir, relative);
+  });
+  // Filesystems differ in case and Unicode normalization. Reject two spellings of the same
+  // component before writing either one, including directories containing user overrides.
+  const spellings = new Map<string, string>();
+  for (const file of [...localOverrides, ...files.map((entry) => normalizeRelativePath(entry.path))]) {
+    const parts = file.split("/");
+    for (let i = 1; i <= parts.length; i++) {
+      const prefix = parts.slice(0, i).join("/");
+      const key = portableSkillPath(prefix);
+      const prior = spellings.get(key);
+      if (prior && prior !== prefix) throw new Error(`SKILL_IMPORT_RESERVED_PATH: '${prefix}' aliases '${prior}'`);
+      spellings.set(key, prefix);
+    }
+  }
+  const dirs: string[] = [];
+  const oldFiles = new Set<string>();
+  if (replaceExisting) {
+    dirs.push(target);
+    // A regular-file content hash cannot account for links or special files in the prior tree.
+    for (const entry of await fs.readdir(target, { recursive: true, withFileTypes: true })) {
+      const source = path.join(entry.parentPath, entry.name);
+      if (entry.isDirectory()) dirs.push(source);
+      else if (entry.isFile()) oldFiles.add(source);
+      else throw new Error("Cannot replace a skill containing a link or special file: " + entry.name);
+    }
+  }
+  const seededOverrides = new Set<string>();
+  for (const file of files) {
+    const rel = normalizeRelativePath(file.path);
+    const registryOverride = registryOverrides.has(rel);
+    const folded = portableSkillPath(rel);
+    const reserved =
+      [...localOverrides].some((override) => {
+        const name = portableSkillPath(override);
+        return folded === name || folded.startsWith(name + "/") || name.startsWith(folded + "/");
+      }) || /^overrides\.[^.]+\.ya?ml(?:\/|$)/u.test(folded);
+    if (reserved && !registryOverride) throw new Error("SKILL_IMPORT_RESERVED_PATH: " + rel);
+    const previous = oldFiles.has(path.join(target, rel))
+      ? await workspacePathStat(cwd, skillDir + "/" + rel)
+      : undefined;
+    if (previous && registryOverride && !refreshOverrides) continue;
+    const dest = path.join(staged, rel);
+    await ensureParentDir(dest);
+    let mode = file.mode;
+    if (previous) {
+      // Preserve private read/write permissions. Updated scripts can execute for classes that
+      // already had read or execute access to this file.
+      const permittedExec = ((previous.mode & 0o444) >> 2) | (previous.mode & 0o111);
+      mode = registryOverride
+        ? previous.mode & 0o777
+        : (previous.mode & 0o666) | ((file.mode ?? previous.mode) & permittedExec);
+    }
+    await fs.writeFile(dest, file.content, { encoding: file.encoding, mode, flag: "wx" });
+    if (previous && mode !== undefined) await fs.chmod(dest, mode);
+    else if (mode !== undefined && (mode & 0o111) !== 0) {
+      const createdMode = (await fs.stat(dest)).mode;
+      await fs.chmod(dest, (createdMode & 0o666) | (mode & 0o111));
+    }
+    if (registryOverride) seededOverrides.add(rel);
+  }
+  if (replaceExisting) {
+    for (const rel of localOverrides) {
+      if (seededOverrides.has(rel)) continue;
+      const priorFile = await workspacePathStat(cwd, skillDir + "/" + rel);
+      if (!priorFile) continue;
+      if (!priorFile.isFile()) throw new Error("Invalid skill override file: " + rel);
+      const dest = path.join(staged, rel);
+      await ensureParentDir(dest);
+      await fs.copyFile(path.join(target, rel), dest, fs.constants.COPYFILE_EXCL);
+    }
+    for (const dir of dirs.reverse()) {
+      const dest = path.join(staged, path.relative(target, dir));
+      if ((await exists(dest)) && (await fs.stat(dest)).isDirectory())
+        await fs.chmod(dest, (await fs.stat(dir)).mode & 0o777);
+    }
+  }
+}
+
+async function installSkillFiles(
+  cwd: string,
+  entity: SkillEntity,
+  files: readonly SkillFile[],
+  options: { replace: boolean; refreshOverrides?: boolean; stateFiles?: string[]; commit?: () => Promise<void> },
+): Promise<void> {
+  const skillDir = canonicalSkillDir(entity);
+  const target = path.join(cwd, skillDir);
+  const current = await workspacePathStat(cwd, skillDir);
+  if (current && (!options.replace || !current.isDirectory()))
+    throw new Error("Skill destination already exists: " + skillDir);
+
+  const localOverrides = new Set<string>();
+  const registryOverrides = new Map<string, string>();
+  const stateFiles = new Set(options.stateFiles);
+  for (const provider of providerIdSchema.options) {
+    const override = normalizeRelativePath(entityOverridePath(entity, provider));
+    if (entity.registry !== DEFAULT_REGISTRY_ID)
+      registryOverrides.set(path.posix.basename(defaultSkillOverridePath(entity.id, provider)), override);
+    if (override.startsWith(skillDir + "/")) localOverrides.add(path.posix.relative(skillDir, override));
+    else if (options.commit) stateFiles.add(override);
+    else {
+      const currentOverride = await workspacePathStat(cwd, override);
+      if (currentOverride && !currentOverride.isFile()) throw new Error(`Invalid skill override file: ${override}`);
+    }
+  }
+
+  const backups = ".harness/.backup";
+  await workspacePathStat(cwd, backups);
+  const backupsDir = path.join(cwd, backups);
+  await fs.mkdir(backupsDir, { recursive: true });
+  const scratch = await fs.mkdtemp(path.join(backupsDir, "skill-" + entity.id + "-"));
+  const staged = path.join(scratch, "new");
+  const prior = path.join(scratch, "previous");
+  const savedState = new Map<string, string | undefined>();
+  let priorMoved = false;
+  let installed = false;
+  let cleanup = true;
+  try {
+    await fs.writeFile(path.join(scratch, ".gitignore"), "*\n");
+    await fs.mkdir(staged);
+    await stageSkillFiles(cwd, skillDir, staged, files, localOverrides, {
+      replaceExisting: !!current,
+      registryOverrides,
+      refreshOverrides: options.refreshOverrides,
+    });
+    for (const rel of stateFiles) {
+      const stat = await workspacePathStat(cwd, rel);
+      const saved = stat && path.join(scratch, "state", rel);
+      if (saved) {
+        if (!stat.isFile()) throw new Error("Expected a regular skill metadata file: " + rel);
+        await ensureParentDir(saved);
+        await fs.copyFile(path.join(cwd, rel), saved);
+      }
+      savedState.set(rel, saved);
+    }
+    if (current) {
+      await fs.rename(target, prior);
+      priorMoved = true;
+    }
+    await ensureParentDir(target);
+    await fs.rename(staged, target);
+    installed = true;
+    await options.commit?.();
+  } catch (error) {
+    cleanup = false;
+    if (installed) await fs.rename(target, staged);
+    if (priorMoved) await fs.rename(prior, target);
+    if (installed) {
+      for (const [rel, saved] of savedState) {
+        const dest = path.join(cwd, rel);
+        if (saved) await fs.rename(saved, dest);
+        else await fs.rm(dest, { force: true });
+      }
+    }
+    cleanup = true;
+    throw error;
+  } finally {
+    if (cleanup) await fs.rm(scratch, { recursive: true, force: true });
+  }
+}
+
 export async function addSkillEntity(
   cwd: string,
   skillId: string,
   options?: {
     registry?: string;
-    files?: Array<{ path: string; content: string; encoding?: "utf8" | "base64" }>;
+    files?: SkillFile[];
+    importMetadata?: string;
+    replace?: boolean;
     target?: string;
   },
 ): Promise<void> {
@@ -353,29 +522,25 @@ export async function addSkillEntity(
   const paths = resolveHarnessPaths(cwd);
   const manifest = await readManifestOrThrow(paths);
 
-  if (manifest.entities.some((entity) => entity.type === "skill" && entity.id === skillId)) {
-    throw new Error(`Skill '${skillId}' already exists`);
-  }
-
+  const existing = manifest.entities.find((e) => e.type === "skill" && e.id === skillId);
+  if (existing && !(options?.replace && options.files)) throw new Error("Skill '" + skillId + "' already exists");
   const sourcePath = defaultSkillSourcePath(skillId);
-  const skillRootRel = `.harness/src/skills/${skillId}`;
-  const skillRootAbs = path.join(cwd, skillRootRel);
-  if (await exists(skillRootAbs)) {
-    throw new Error(`Cannot add skill because '${skillRootRel}' already exists`);
-  }
+  if (existing && existing.sourcePath !== sourcePath)
+    throw new Error("Unexpected skill source path: " + existing.sourcePath);
 
   let sourceSha256: string;
   let registryId: string;
   let importedSourceSha256: string | undefined;
   let registryRevision: RegistryRevision | undefined;
-  let skillFiles: Array<{ path: string; content: string; encoding?: "utf8" | "base64"; sha256: string }>;
+  let skillFiles: Array<{ path: string; content: string; mode?: number; encoding?: "utf8" | "base64"; sha256: string }>;
 
   if (options?.files) {
     skillFiles = options.files.map((file) => ({
       path: normalizeRelativePath(file.path),
       content: file.content,
       encoding: file.encoding,
-      sha256: sha256(file.content),
+      mode: file.mode,
+      sha256: sha256(Buffer.from(file.content, file.encoding ?? "utf8")),
     }));
     sourceSha256 = computeSkillSourceSha(skillFiles.map((file) => ({ path: file.path, sha256: file.sha256 })));
     registryId = DEFAULT_REGISTRY_ID;
@@ -391,6 +556,8 @@ export async function addSkillEntity(
       skillFiles = fetched.files.map((file) => ({
         path: file.path,
         content: file.content,
+        encoding: file.encoding,
+        mode: file.mode,
         sha256: file.sha256,
       }));
       sourceSha256 = fetched.importedSourceSha256;
@@ -409,39 +576,41 @@ export async function addSkillEntity(
     }
   }
 
-  for (const file of skillFiles) {
-    const absolute = path.join(skillRootAbs, file.path);
-    await ensureParentDir(absolute);
-    if (file.encoding === "base64") {
-      await fs.writeFile(absolute, Buffer.from(file.content, "base64"));
-    } else {
-      await fs.writeFile(absolute, file.content, "utf8");
-    }
-  }
-
-  const { overrides, overrideShaByProvider } = await ensureOverrideFiles(cwd, "skill", skillId);
-
-  manifest.entities.push({
+  const entity: Extract<AgentsManifest["entities"][number], { type: "skill" }> = {
+    enabled: true,
+    ...existing,
     id: skillId,
     type: "skill",
     registry: registryId,
     sourcePath,
-    overrides,
     ...(options?.target ? { target: options.target } : {}),
-    enabled: true,
-  });
-  manifest.entities = sortEntities(manifest.entities);
+  };
+  const metadataPath = defaultSkillImportMetadataPath(skillId);
+  const stateFiles = [".harness/manifest.json", ".harness/managed-index.json", ".harness/manifest.lock.json"];
+  if (options?.importMetadata) stateFiles.push(metadataPath);
+  await installSkillFiles(cwd, entity, skillFiles, {
+    replace: !!existing,
+    stateFiles,
+    commit: async () => {
+      const { overrides, overrideShaByProvider } = await ensureOverrideFiles(cwd, "skill", skillId, entity.overrides);
+      entity.overrides = overrides;
+      manifest.entities = manifest.entities.filter((entry) => entry !== existing);
+      manifest.entities.push(entity);
+      manifest.entities = sortEntities(manifest.entities);
 
-  await writeManifest(paths, manifest);
-  await writeManagedSourceIndex(paths, manifest);
-  await upsertLockEntityRecord(paths, manifest, {
-    id: skillId,
-    type: "skill",
-    registry: registryId,
-    sourceSha256,
-    overrideSha256ByProvider: overrideShaByProvider,
-    importedSourceSha256,
-    registryRevision,
+      await writeManifest(paths, manifest);
+      await writeManagedSourceIndex(paths, manifest);
+      await upsertLockEntityRecord(paths, manifest, {
+        id: skillId,
+        type: "skill",
+        registry: registryId,
+        sourceSha256,
+        overrideSha256ByProvider: overrideShaByProvider,
+        importedSourceSha256,
+        registryRevision,
+      });
+      if (options?.importMetadata) await writeFileAtomic(path.join(cwd, metadataPath), options.importMetadata);
+    },
   });
 }
 
@@ -908,7 +1077,7 @@ export async function pullRegistryEntities(
 
   for (const planned of plannedUpdates) {
     const { entity, fetched } = planned;
-    await materializeFetchedEntity(cwd, entity, fetched);
+    await materializeFetchedEntity(cwd, entity, fetched, options?.force);
 
     let overrideShaByProvider: Partial<Record<ProviderId, string>> = {};
     if (entity.type !== "settings") {
@@ -978,12 +1147,10 @@ export async function removeEntity(
 
   if (deleteSource) {
     await removeIfExists(path.join(cwd, normalizeRelativePath(entity.sourcePath)));
-    if (entity.overrides) {
-      for (const provider of providerIdSchema.options) {
-        const overridePath = entity.overrides[provider];
-        if (overridePath) {
-          await removeIfExists(path.join(cwd, normalizeRelativePath(overridePath)));
-        }
+    for (const provider of providerIdSchema.options) {
+      const overridePath = entityOverridePath(entity, provider);
+      if (overridePath) {
+        await fs.rm(path.join(cwd, normalizeRelativePath(overridePath)), { force: true });
       }
     }
 

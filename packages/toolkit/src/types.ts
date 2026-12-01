@@ -104,6 +104,7 @@ export interface CanonicalHookNotifyHandler {
 export type CanonicalHookHandler = CanonicalHookCommandHandler | CanonicalHookNotifyHandler;
 
 export interface CanonicalCommand {
+  metadata?: Record<string, unknown>;
   id: string;
   description: string;
   argumentHint?: string;
@@ -123,6 +124,7 @@ export interface CanonicalSettings {
 }
 
 export interface CanonicalHook {
+  onUnsupported?: (capability: string) => void;
   id: string;
   mode: CanonicalHookMode;
   events: Partial<Record<CanonicalHookEvent, CanonicalHookHandler[]>>;
@@ -130,8 +132,11 @@ export interface CanonicalHook {
 }
 
 export interface RenderedArtifact {
+  mode?: number;
   path: string;
   content: string;
+  encoding?: "base64";
+  sharedNativePath?: boolean;
   ownerEntityId: string;
   provider: ProviderId;
   format: "markdown" | "json" | "toml";
@@ -216,6 +221,7 @@ export interface MigrationResult {
 export type OperationType = "create" | "update" | "delete" | "noop";
 
 export interface Operation {
+  expectedSha256?: string;
   type: OperationType;
   path: string;
   provider?: ProviderId;
@@ -375,6 +381,8 @@ export interface LoadedPromptSection {
 }
 
 export interface LoadedSkillFile {
+  mode?: number;
+  encoding?: "base64";
   path: string;
   sha256: string;
   content: string;
@@ -428,11 +436,12 @@ export interface LoadedSettings {
 }
 
 export interface InternalPlanResult extends PlanResult {
-  artifactsByPath: Map<string, { content: string; provider: ProviderId; ownerEntityIds: string[] }>;
+  artifactsByPath: Map<string, { content: Buffer; mode?: number; provider: ProviderId; ownerEntityIds: string[] }>;
   nextManagedIndex: ManagedIndex;
 }
 
 export interface LoadResult {
+  managedSourcePaths: string[];
   manifest: AgentsManifest;
   diagnostics: Diagnostic[];
   promptSections: LoadedPromptSection[];

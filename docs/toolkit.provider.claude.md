@@ -17,7 +17,8 @@ Builds the Claude provider adapter.
   [`normalizeMcpServerUrlField`](toolkit.provider.mcp.md)).
 - Subagents:
   - renders `.claude/agents/<id>.md`
-  - frontmatter includes `name`, `description`, optional `tools`/`model`
+  - frontmatter includes `name`, `description` and supported agent metadata, including structured `hooks` and `mcpServers`
+  - provider overrides take precedence over canonical frontmatter
 - Hooks:
   - renders consolidated hook config to `.claude/settings.json` (or overridden target)
   - uses shared projection helper `renderClaudeHookSettings(...)`

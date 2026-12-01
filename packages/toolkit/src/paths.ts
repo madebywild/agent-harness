@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { ProviderId } from "./types.js";
+import type { EntityRef, ProviderId } from "./types.js";
 
 export interface HarnessPaths {
   root: string;
@@ -104,6 +104,27 @@ export function defaultCommandSourcePath(id: string): string {
 
 export function defaultCommandOverridePath(id: string, provider: ProviderId): string {
   return `.harness/src/commands/${id}.overrides.${provider}.yaml`;
+}
+
+const defaultOverridePaths = {
+  prompt_section: defaultPromptSectionOverridePath,
+  skill: defaultSkillOverridePath,
+  mcp_config: defaultMcpOverridePath,
+  subagent: defaultSubagentOverridePath,
+  hook: defaultHookOverridePath,
+  command: defaultCommandOverridePath,
+  settings: () => undefined,
+};
+
+type OverrideOwner = Pick<EntityRef, "id" | "type" | "overrides">;
+
+export function entityOverridePath(
+  entity: OverrideOwner & { type: Exclude<EntityRef["type"], "settings"> },
+  provider: ProviderId,
+): string;
+export function entityOverridePath(entity: OverrideOwner, provider: ProviderId): string | undefined;
+export function entityOverridePath(entity: OverrideOwner, provider: ProviderId): string | undefined {
+  return entity.overrides?.[provider] ?? defaultOverridePaths[entity.type](entity.id, provider);
 }
 
 export function defaultSettingsSourcePath(provider: ProviderId): string {

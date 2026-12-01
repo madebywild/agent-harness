@@ -1,11 +1,12 @@
+import path from "node:path";
 import * as TOML from "@iarna/toml";
-import type { ProviderAdapter } from "../types.js";
+import type { ProviderAdapter, ProviderOverride, ProviderStateInput } from "../types.js";
 import { deepMergeObjects, normalizeRelativePath, uniqSorted, withSingleTrailingNewline } from "../utils.js";
 import { PROVIDER_DEFAULTS } from "./constants.js";
 import { createProviderAdapter } from "./create-adapter.js";
-import { renderCodexHookConfigObject, resolveCodexNotifyCommand } from "./hooks.js";
-import { mergeMcpServers, normalizeMcpServersUrlField } from "./mcp.js";
-import { parseCodexSubagentOptions } from "./subagents.js";
+import { renderCodexHookConfigObject } from "./hooks.js";
+import { mergeMcpServers } from "./mcp.js";
+import { codexAgentOptions } from "./subagents.js";
 import type { ProviderDefinition, SkillFileIndex } from "./types.js";
 
 const CODEX_DEFINITION: ProviderDefinition = {
@@ -16,7 +17,7 @@ const CODEX_DEFINITION: ProviderDefinition = {
     render(servers) {
       return withSingleTrailingNewline(
         TOML.stringify({
-          mcp_servers: normalizeMcpServersUrlField(servers) as unknown as TOML.AnyJson,
+          mcp_servers: servers as TOML.AnyJson,
         }),
       );
     },
@@ -27,66 +28,48 @@ export function buildCodexAdapter(skillFilesByEntityId: SkillFileIndex): Provide
   const base = createProviderAdapter(CODEX_DEFINITION, skillFilesByEntityId);
   return {
     ...base,
+    async renderSubagent(agent, override) {
+      if (override?.enabled === false) return [];
+      const config = {
+        name: agent.name,
+        description: agent.description,
+        developer_instructions: agent.body,
+        ...codexAgentOptions(override?.options ?? {}),
+      };
+      const target = codexAgentTarget(agent.id, override);
+      if (target === PROVIDER_DEFAULTS.codex.mcpTarget)
+        throw new Error(
+          "Codex custom agents have individual TOML files. Remove the agent's targetPath override to use .codex/agents/<id>.toml.",
+        );
+      return [
+        {
+          path: target,
+          ownerEntityId: agent.id,
+          provider: "codex",
+          format: "toml",
+          content: withSingleTrailingNewline(TOML.stringify(config as TOML.JsonMap)),
+        },
+      ];
+    },
     async renderProviderState(input) {
+      validateCodexAgentNames(input);
       const enabledMcps = input.mcps.filter((entry) => input.mcpOverrideByEntity?.get(entry.id)?.enabled !== false);
-      const enabledSubagents = input.subagents.filter(
-        (entry) => input.subagentOverrideByEntity?.get(entry.id)?.enabled !== false,
-      );
       const enabledHooks = input.hooks.filter((entry) => input.hookOverrideByEntity?.get(entry.id)?.enabled !== false);
       const settingsPayload = input.settings?.payload;
 
-      if (enabledMcps.length === 0 && enabledSubagents.length === 0 && enabledHooks.length === 0 && !settingsPayload) {
+      if (enabledMcps.length === 0 && enabledHooks.length === 0 && !settingsPayload) {
         return [];
       }
 
       const targetPath = resolveCodexConfigTargetPath(
         input,
         enabledMcps.map((entry) => entry.id),
-        enabledSubagents,
         enabledHooks.map((entry) => entry.id),
       );
       let payload: Record<string, unknown> = {};
 
       if (enabledMcps.length > 0) {
-        payload.mcp_servers = mergeMcpServers(enabledMcps) as unknown as TOML.AnyJson;
-      }
-
-      if (enabledSubagents.length > 0) {
-        const agents = Object.fromEntries(
-          enabledSubagents
-            .slice()
-            .sort((left, right) => left.id.localeCompare(right.id))
-            .map((subagent) => {
-              const options = parseCodexSubagentOptions(input.subagentOverrideByEntity?.get(subagent.id));
-              const agentState: Record<string, unknown> = {
-                description: subagent.description,
-                developer_instructions: subagent.body,
-              };
-              if (options.model) {
-                agentState.model = options.model;
-              }
-              if (options.reasoning) {
-                agentState.model_reasoning_effort = options.reasoning;
-              }
-              if (options.sandboxMode) {
-                agentState.sandbox_mode = options.sandboxMode;
-              }
-              if (options.tools) {
-                agentState.tools = options.tools;
-              }
-              if (options.mcpServers) {
-                agentState.mcp_servers = normalizeMcpServersUrlField(options.mcpServers);
-              }
-              if (options.skillsConfig) {
-                agentState.skills = { config: options.skillsConfig };
-              }
-              if (options.nicknameCandidates) {
-                agentState.nickname_candidates = options.nicknameCandidates;
-              }
-              return [subagent.id, agentState] as const;
-            }),
-        );
-        payload.agents = agents as unknown as TOML.AnyJson;
+        payload.mcp_servers = mergeMcpServers(enabledMcps, "codex") as unknown as TOML.AnyJson;
       }
 
       const codexHookConfig = renderCodexHookConfigObject(enabledHooks);
@@ -94,13 +77,10 @@ export function buildCodexAdapter(skillFilesByEntityId: SkillFileIndex): Provide
         payload = deepMergeObjects(payload, codexHookConfig);
       }
 
-      const notifyCommand = resolveCodexNotifyCommand(enabledHooks);
-      if (notifyCommand) {
-        payload.notify = notifyCommand as unknown as TOML.AnyJson;
-      }
-
+      if (settingsPayload && "notify" in settingsPayload)
+        throw new Error("CODEX_PROJECT_NOTIFY: configure notify in user settings or author a Stop hook");
       const mergedPayload = settingsPayload
-        ? deepMergeObjects(payload, settingsPayload as Record<string, unknown>)
+        ? deepMergeObjects(payload, settingsPayload as Record<string, unknown>, true)
         : payload;
 
       if (Object.keys(mergedPayload).length === 0) {
@@ -109,7 +89,6 @@ export function buildCodexAdapter(skillFilesByEntityId: SkillFileIndex): Provide
 
       const ownerEntityId = uniqSorted([
         ...enabledMcps.map((entry) => entry.id),
-        ...enabledSubagents.map((entry) => entry.id),
         ...enabledHooks.map((entry) => entry.id),
         ...(input.settings ? [input.settings.id] : []),
       ]).join(",");
@@ -127,23 +106,39 @@ export function buildCodexAdapter(skillFilesByEntityId: SkillFileIndex): Provide
   };
 }
 
+function codexAgentTarget(id: string, override?: ProviderOverride): string {
+  return normalizeRelativePath(override?.targetPath ?? `.codex/agents/${id}.toml`);
+}
+
+// Codex discovers roles by the name inside the TOML file. Two distinct
+// filenames with the same role name in one project silently shadow each other.
+function validateCodexAgentNames(input: ProviderStateInput): void {
+  const claimed = new Map<string, string>();
+  for (const agent of input.subagents) {
+    const override = input.subagentOverrideByEntity?.get(agent.id);
+    if (override?.enabled === false) continue;
+    const target = codexAgentTarget(agent.id, override);
+    if (!/(?:^|\/)\.codex\/agents\/[^/]+\.toml$/u.test(target)) continue;
+    const key = JSON.stringify([path.posix.dirname(target), agent.name]);
+    const prior = claimed.get(key);
+    if (prior) {
+      throw new Error(
+        `CODEX_AGENT_NAME_COLLISION: Codex agent files '${prior}' and '${target}' both declare '${agent.name}'. Give them distinct frontmatter names or disable one Codex projection.`,
+      );
+    }
+    claimed.set(key, target);
+  }
+}
+
 function resolveCodexConfigTargetPath(
   input: Parameters<NonNullable<ProviderAdapter["renderProviderState"]>>[0],
   enabledMcpIds: string[],
-  enabledSubagents: Array<{ id: string }>,
   enabledHookIds: string[],
 ): string {
   const targets = new Set<string>();
 
   for (const id of enabledMcpIds) {
     const targetPath = input.mcpOverrideByEntity?.get(id)?.targetPath;
-    if (targetPath) {
-      targets.add(normalizeRelativePath(targetPath));
-    }
-  }
-
-  for (const subagent of enabledSubagents) {
-    const targetPath = input.subagentOverrideByEntity?.get(subagent.id)?.targetPath;
     if (targetPath) {
       targets.add(normalizeRelativePath(targetPath));
     }

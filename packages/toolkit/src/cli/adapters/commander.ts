@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { providerIdSchema } from "@madebywild/agent-harness-manifest";
 import { Command, CommanderError } from "commander";
 import { CLI_ENTITY_TYPES } from "../../types.js";
+import { U_HAUL_DEFAULT_PRECEDENCE } from "../../u-haul.js";
 import type { CliResolvedContext, CommandInput, CommandOutput } from "../contracts.js";
 import { ensureInteractiveFeasible } from "../utils/runtime.js";
 
@@ -114,7 +115,7 @@ export async function runCommanderAdapter(
       .option("--u-haul", "import legacy provider assets into canonical .harness sources, then apply", false)
       .option(
         "--u-haul-precedence <provider>",
-        `select primary provider precedence for u-haul (${providerIdSchema.options.join(", ")})`,
+        `select primary provider precedence for u-haul (${U_HAUL_DEFAULT_PRECEDENCE.join(", ")})`,
       )
       .action(
         async (options: {

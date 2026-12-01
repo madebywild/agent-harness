@@ -52,7 +52,7 @@ Detection uses `resolveHarnessPaths` + `exists` for the fast path and `runDoctor
 - preset commands: `preset list|describe|apply`
 - behavior commands: `behavior set <key> <value>` (validated against `.harness/behavior.map.yaml`) and `behavior show` (resolved values; output family `behavior`)
 - `init --preset <id>` chains workspace initialization with preset application
-- `init --delegate <provider>` auto-applies the bundled `delegate` preset and launches `claude`, `codex`, or `copilot` to finish prompt authoring
+- `init --delegate <provider>` auto-applies the bundled `delegate` preset and launches the selected provider CLI to finish prompt authoring
 - `init --u-haul [--u-haul-precedence <provider>]` imports legacy provider assets into canonical `.harness/src/*`, removes imported legacy files, auto-enables contributing providers, and runs `apply`
 - `docs [topic] [--search <query>]` — browse and search harness documentation (reads from `docs/` at runtime)
 
@@ -93,7 +93,7 @@ If `data.uHaul.apply.errorDiagnostics > 0`, init returns `ok: false` and exits n
 - `preset describe <id>` resolves a preset and returns its metadata plus ordered operations.
 - `preset apply <id>` materializes normal harness state into the workspace; the preset itself is not persisted in `manifest.json`.
 - Bundled presets: `delegate` (bootstrap prompt-section for delegated authoring), `starter` (prompt-section + reviewer skill + fix-issue command), `researcher` (prompt-section + research subagent), `yolo` (prompt-section + permissive settings for all providers). All four enable `claude`, `codex`, and `copilot`.
-- `init --delegate <provider>` is the intended first-run path when the user wants `claude`, `codex`, or `copilot` to author the real project-specific prompt and any related harness entities from the current repository context.
+- `init --delegate <provider>` is the intended first-run path when the user wants the selected provider CLI to author the real project-specific prompt and any related harness entities from the current repository context.
 - Delegated init is interactive-only and should not be combined with `--json`, because the selected provider CLI takes over the terminal session.
 - Provider CLIs are invoked non-interactively: `claude -p <task>`, `codex exec <task>`, `copilot -p <task>`. See [`toolkit.delegated-init.md`](./toolkit.delegated-init.md) for details.
 - `u-haul` and delegated/preset init are mutually exclusive (`--u-haul` cannot be combined with `--delegate` or `--preset`).

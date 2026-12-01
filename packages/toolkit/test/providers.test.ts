@@ -3,6 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { HarnessEngine } from "../src/engine.ts";
+import { mergeMcpServers } from "../src/provider-adapters/mcp.ts";
+import { codexAgentOptions, parseClaudeSubagentOptions } from "../src/provider-adapters/subagents.ts";
 import { mkTmpRepo } from "./helpers.ts";
 
 test("apply warns when entities exist but no providers are enabled", async () => {
@@ -39,7 +41,7 @@ test("provider enablement controls generated outputs", async () => {
   );
 
   await assert.doesNotReject(async () => fs.stat(path.join(cwd, "AGENTS.md")));
-  await assert.doesNotReject(async () => fs.stat(path.join(cwd, ".codex/skills/reviewer/SKILL.md")));
+  await assert.doesNotReject(async () => fs.stat(path.join(cwd, ".agents/skills/reviewer/SKILL.md")));
   await assert.doesNotReject(async () => fs.stat(path.join(cwd, ".codex/config.toml")));
 
   await assert.rejects(async () => fs.stat(path.join(cwd, "CLAUDE.md")));
@@ -238,7 +240,7 @@ test("multiple providers generate all expected outputs", async () => {
   );
 
   await assert.doesNotReject(async () => fs.stat(path.join(cwd, "AGENTS.md")));
-  await assert.doesNotReject(async () => fs.stat(path.join(cwd, ".codex/skills/shared-skill/SKILL.md")));
+  await assert.doesNotReject(async () => fs.stat(path.join(cwd, ".agents/skills/shared-skill/SKILL.md")));
   await assert.doesNotReject(async () => fs.stat(path.join(cwd, ".codex/config.toml")));
 
   await assert.doesNotReject(async () => fs.stat(path.join(cwd, "CLAUDE.md")));
@@ -578,7 +580,7 @@ test("cursor subagent uses override options first, then canonical metadata", asy
   assert.match(rendered, /is_background: true/u);
 });
 
-test("codex merges MCP and subagents into shared config", async () => {
+test("codex renders standalone subagents and MCP config", async () => {
   const cwd = await mkTmpRepo();
   const engine = new HarnessEngine(cwd);
 
@@ -610,20 +612,10 @@ test("codex merges MCP and subagents into shared config", async () => {
       "options:",
       "  model: gpt-5",
       "  reasoning: high",
-      "  sandbox_mode: workspace-write",
-      "  tools:",
-      "    - web_search",
-      "  mcp_servers:",
-      "    docs:",
-      "      url: https://developers.openai.com/mcp",
-      "      startup_timeout_sec: 20",
       "  skills:",
       "    config:",
       "      - path: /Users/me/.agents/skills/docs-editor/SKILL.md",
       "        enabled: false",
-      "  nickname_candidates:",
-      "    - Scout",
-      "    - Indexer",
       "",
     ].join("\n"),
     "utf8",
@@ -637,25 +629,19 @@ test("codex merges MCP and subagents into shared config", async () => {
 
   const tomlContent = await fs.readFile(path.join(cwd, ".codex/config.toml"), "utf8");
   assert.match(tomlContent, /\[mcp_servers\.test\]/u);
-  assert.match(tomlContent, /\[agents\.researcher\]/u);
-  assert.match(tomlContent, /model = "gpt-5"/u);
-  assert.match(tomlContent, /model_reasoning_effort = "high"/u);
-  assert.match(tomlContent, /sandbox_mode = "workspace-write"/u);
-  assert.match(tomlContent, /tools = \[\s*"web_search"\s*\]/u);
-  assert.match(tomlContent, /nickname_candidates = \[\s*"Scout",\s*"Indexer"\s*\]/u);
-  assert.match(tomlContent, /\[agents\.researcher\.mcp_servers\.docs\]/u);
-  assert.match(tomlContent, /url = "https:\/\/developers\.openai\.com\/mcp"/u);
-  assert.match(tomlContent, /startup_timeout_sec = 20/u);
-  assert.match(tomlContent, /\[\[agents\.researcher\.skills\.config\]\]/u);
-  assert.match(tomlContent, /path = "\/Users\/me\/\.agents\/skills\/docs-editor\/SKILL\.md"/u);
-  assert.match(tomlContent, /enabled = false/u);
+  assert.doesNotMatch(tomlContent, /developer_instructions/u);
+  const agent = await fs.readFile(path.join(cwd, ".codex/agents/researcher.toml"), "utf8");
+  assert.match(agent, /model_reasoning_effort = "high"/u);
+  assert.match(agent, /model = "gpt-5"/u);
+  assert.match(agent, /enabled = false/u);
+  assert.match(agent, /developer_instructions/u);
   assert.equal(
     apply.diagnostics.some((diagnostic) => diagnostic.code === "SUBAGENT_OPTIONS_UNKNOWN"),
     false,
   );
 });
 
-test("codex shared config target conflict reports CODEX_CONFIG_TARGET_CONFLICT", async () => {
+test("codex subagent and MCP overrides have independent destinations", async () => {
   const cwd = await mkTmpRepo();
   const engine = new HarnessEngine(cwd);
 
@@ -676,11 +662,12 @@ test("codex shared config target conflict reports CODEX_CONFIG_TARGET_CONFLICT",
   );
 
   const apply = await engine.apply();
-  assert.ok(apply.diagnostics.some((diagnostic) => diagnostic.code === "CODEX_CONFIG_TARGET_CONFLICT"));
   assert.equal(
-    apply.diagnostics.some((diagnostic) => diagnostic.severity === "error"),
-    true,
+    apply.diagnostics.some((d) => d.severity === "error"),
+    false,
   );
+  assert.ok(apply.writtenArtifacts.includes(".codex/agents.toml"));
+  assert.ok(apply.writtenArtifacts.includes(".codex/mcp.toml"));
 });
 
 test("unknown subagent override option emits warning and is ignored", async () => {
@@ -891,7 +878,7 @@ test("cursor hooks strict mode rejects unsupported command fields, best_effort s
   );
 });
 
-test("codex provider maps turn_complete hook to notify command", async () => {
+test("codex reports unsupported project turn_complete hook", async () => {
   const cwd = await mkTmpRepo();
   const engine = new HarnessEngine(cwd);
 
@@ -920,13 +907,8 @@ test("codex provider maps turn_complete hook to notify command", async () => {
   );
 
   const apply = await engine.apply();
-  assert.equal(
-    apply.diagnostics.some((diagnostic) => diagnostic.severity === "error"),
-    false,
-  );
-
-  const tomlContent = await fs.readFile(path.join(cwd, ".codex/config.toml"), "utf8");
-  assert.match(tomlContent, /notify = \[\s*"python3",\s*"scripts\/on_turn_complete\.py"\s*\]/u);
+  assert.ok(apply.diagnostics.some((d) => d.code === "HOOK_EVENT_UNSUPPORTED"));
+  assert.deepEqual(apply.writtenArtifacts, []);
 });
 
 test("codex provider renders documented hook events into config.toml", async () => {
@@ -1120,7 +1102,7 @@ test("codex provider rejects unsupported hook events in strict mode", async () =
       {
         mode: "strict",
         events: {
-          session_end: [
+          task_created: [
             {
               type: "command",
               command: "echo should-fail-on-codex",
@@ -1195,7 +1177,8 @@ test("best_effort mode skips unsupported events without errors on claude and cod
 
   // Codex renders both the notify fallback and documented hooks
   const tomlContent = await fs.readFile(path.join(cwd, ".codex/config.toml"), "utf8");
-  assert.match(tomlContent, /notify/u, "Codex should render notify");
+  assert.doesNotMatch(tomlContent, /notify/u);
+  assert.ok(apply.diagnostics.some((d) => d.code === "HOOK_PROJECTION_SKIPPED"));
   assert.match(tomlContent, /\[\[hooks\.PreToolUse\]\]/u, "Codex should render PreToolUse");
 });
 
@@ -1245,7 +1228,7 @@ test("hook target path conflict fails with HOOK_TARGET_CONFLICT", async () => {
   );
 });
 
-test("codex rejects conflicting notify commands with HOOK_NOTIFY_CONFLICT", async () => {
+test("codex rejects project notify commands", async () => {
   const cwd = await mkTmpRepo();
   const engine = new HarnessEngine(cwd);
 
@@ -1276,9 +1259,111 @@ test("codex rejects conflicting notify commands with HOOK_NOTIFY_CONFLICT", asyn
   );
 
   const apply = await engine.apply();
-  assert.ok(apply.diagnostics.some((diagnostic) => diagnostic.code === "HOOK_NOTIFY_CONFLICT"));
+  assert.ok(apply.diagnostics.some((diagnostic) => diagnostic.code === "HOOK_EVENT_UNSUPPORTED"));
   assert.equal(
     apply.diagnostics.some((diagnostic) => diagnostic.severity === "error"),
     true,
   );
+});
+
+test("MCP headers preserve runtime environment references and reject unsupported projections", () => {
+  const remote = {
+    id: "docs",
+    json: {
+      servers: {
+        docs: {
+          url: "https://example.test/mcp",
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: provider runtime variable syntax
+          headers: { Authorization: "Bearer ${TOKEN}", "X-Client": "${CLIENT}", "X-Team": "wild" },
+        },
+      },
+    },
+  };
+  const codex = mergeMcpServers([remote], "codex");
+  assert.deepEqual(codex.docs, {
+    url: "https://example.test/mcp",
+    bearer_token_env_var: "TOKEN",
+    env_http_headers: { "X-Client": "CLIENT" },
+    http_headers: { "X-Team": "wild" },
+  });
+  assert.deepEqual(mergeMcpServers([{ id: "docs", json: { servers: codex } }], "claude").docs, {
+    ...remote.json.servers.docs,
+    type: "http",
+  });
+  assert.throws(() => mergeMcpServers([remote], "antigravity"), /interpolation/u);
+  const sse = { id: "docs", json: { servers: { docs: { type: "sse", url: "https://example.test/sse" } } } };
+  assert.throws(() => mergeMcpServers([sse], "codex"), /transport sse/u);
+  assert.throws(() => mergeMcpServers([sse], "antigravity"), /transport sse/u);
+  assert.deepEqual(mergeMcpServers([sse], "claude").docs, sse.json.servers.docs);
+});
+
+test("agent overrides preserve policy aliases and validate capability restrictions", async () => {
+  const localMcp = [{ reference: { command: "node", args: ["server.js"] } }];
+  const output = parseClaudeSubagentOptions(
+    { version: 1, options: { "permission-mode": "plan", "disallowed-tools": ["Write"], "mcp-servers": localMcp } },
+    {
+      permissionMode: "default",
+      disallowedTools: ["Bash"],
+      omitClaudeMd: true,
+      autoCompactWindow: 120000,
+      experimental: { cacheTtl: "5m" },
+    },
+  );
+  assert.deepEqual(output, {
+    permissionMode: "plan",
+    disallowedTools: ["Write"],
+    mcpServers: localMcp,
+    omitClaudeMd: true,
+    autoCompactWindow: 120000,
+    experimental: { cacheTtl: "5m" },
+  });
+  assert.throws(
+    () => parseClaudeSubagentOptions({ version: 1, options: { "disallowed-tools": 5 } }),
+    /disallowedTools/u,
+  );
+  const skills = {
+    config: [{ name: "lookup", enabled: false }],
+    bundled: { enabled: false },
+    include_instructions: false,
+  };
+  assert.deepEqual(codexAgentOptions({ skills }), { skills });
+  for (const invalid of [
+    { name: "lookup", enabled: true },
+    { enabled: false },
+    { path: "relative/skill.md", enabled: false },
+    { name: "one", path: "/two", enabled: false },
+  ]) {
+    assert.throws(() => codexAgentOptions({ skillsConfig: [invalid] }), /skills.config/u);
+  }
+  const cwd = await mkTmpRepo();
+  const engine = new HarnessEngine(cwd);
+  await engine.init();
+  await engine.addSubagent("reviewer");
+  await engine.enableProvider("codex");
+  const sidecar = ".harness/src/subagents/reviewer.overrides.codex.yaml";
+  await fs.writeFile(path.join(cwd, sidecar), "version: 1\noptions: {sandbox_mode: read-only}\n");
+  const { diagnostics } = await engine.plan();
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0]?.path, sidecar);
+  assert.match(diagnostics[0]?.message ?? "", /inherit sandbox_mode.*parent.*enabled: false/u);
+  await fs.writeFile(path.join(cwd, sidecar), "version: 1\nenabled: false\noptions: {sandbox_mode: read-only}\n");
+  assert.deepEqual((await engine.plan()).diagnostics, []);
+});
+
+test("MCP native policy fields stay on their supported transports and providers", () => {
+  const project = (config: Record<string, unknown>, provider: "codex" | "antigravity" | "claude") =>
+    mergeMcpServers([{ id: "project", json: { servers: { docs: config } } }], provider).docs;
+  const codex = {
+    url: "https://example.test/mcp",
+    http_headers_helper: "team-auth",
+    tools: { search: { approval_mode: "prompt" } },
+    default_tools_approval_mode: "writes",
+  };
+  assert.deepEqual(project(codex, "codex"), codex);
+  assert.throws(() => project(codex, "antigravity"), /per-tool policy/u);
+  assert.throws(() => project({ url: codex.url, oauth: { scopes: "search" } }, "antigravity"), /OAuth/u);
+  const claude = { url: codex.url, headersHelper: "team-auth", type: "http" };
+  assert.deepEqual(project(claude, "claude"), claude);
+  assert.throws(() => project(claude, "codex"), /headersHelper/u);
+  assert.throws(() => project({ command: 123, url: codex.url }, "claude"), /transport/u);
 });

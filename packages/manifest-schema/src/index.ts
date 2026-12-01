@@ -11,7 +11,7 @@ import {
   VersionError,
 } from "./versioning.js";
 
-export const PROVIDERS = ["codex", "claude", "copilot", "cursor"] as const;
+export const PROVIDERS = ["codex", "claude", "copilot", "cursor", "antigravity"] as const;
 
 export const providerIdSchema = z.enum(PROVIDERS);
 export type ProviderId = z.infer<typeof providerIdSchema>;
@@ -74,14 +74,7 @@ const registriesSchema = z
   })
   .strict();
 
-const providerRelativePathMapSchema = z
-  .object({
-    codex: relativePathSchema.optional(),
-    claude: relativePathSchema.optional(),
-    copilot: relativePathSchema.optional(),
-    cursor: relativePathSchema.optional(),
-  })
-  .strict();
+const providerRelativePathMapSchema = z.partialRecord(providerIdSchema, relativePathSchema.optional());
 
 export const providerOverrideV1Schema = z
   .object({
@@ -161,14 +154,7 @@ export const agentsManifestV1Schema = z
   .strict();
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
-const providerShaMapSchema = z
-  .object({
-    codex: sha256Schema.optional(),
-    claude: sha256Schema.optional(),
-    copilot: sha256Schema.optional(),
-    cursor: sha256Schema.optional(),
-  })
-  .strict();
+const providerShaMapSchema = z.partialRecord(providerIdSchema, sha256Schema.optional());
 
 const registryRevisionSchema = z
   .object({
@@ -179,24 +165,24 @@ const registryRevisionSchema = z
   .strict();
 export type RegistryRevision = z.infer<typeof registryRevisionSchema>;
 
+const lockEntitySchema = z
+  .object({
+    id: z.string().regex(/^[a-zA-Z0-9._-]+$/),
+    type: entityTypeSchema,
+    registry: registryIdSchema,
+    sourceSha256: sha256Schema,
+    overrideSha256ByProvider: providerShaMapSchema,
+    importedSourceSha256: sha256Schema.optional(),
+    registryRevision: registryRevisionSchema.optional(),
+  })
+  .strict();
+
 export const manifestLockV1Schema = z
   .object({
     version: z.literal(1),
     generatedAt: z.string().datetime(),
     manifestFingerprint: sha256Schema,
-    entities: z.array(
-      z
-        .object({
-          id: z.string().regex(/^[a-zA-Z0-9._-]+$/),
-          type: entityTypeSchema,
-          registry: registryIdSchema,
-          sourceSha256: sha256Schema,
-          overrideSha256ByProvider: providerShaMapSchema,
-          importedSourceSha256: sha256Schema.optional(),
-          registryRevision: registryRevisionSchema.optional(),
-        })
-        .strict(),
-    ),
+    entities: z.array(lockEntitySchema.extend({ type: z.enum([...entityTypes, "prompt"]) })),
     outputs: z.array(
       z
         .object({
@@ -367,7 +353,16 @@ export const presetDefinitionSchema = z
   .strict();
 
 export const agentsManifestSchema = agentsManifestV1Schema;
-export const manifestLockSchema = manifestLockV1Schema;
+export const manifestLockV2Schema = manifestLockV1Schema.extend({
+  version: z.literal(2),
+  entities: z.array(lockEntitySchema),
+  outputs: z.array(
+    manifestLockV1Schema.shape.outputs.element.omit({ provider: true }).extend({
+      providers: z.array(providerIdSchema).min(1),
+    }),
+  ),
+});
+export const manifestLockSchema = manifestLockV2Schema;
 export const managedIndexSchema = managedIndexV1Schema;
 export const providerOverrideSchema = providerOverrideV1Schema;
 export const behaviorMapSchema = behaviorMapV1Schema;
@@ -375,6 +370,7 @@ export const behaviorMapSchema = behaviorMapV1Schema;
 export const schemas = {
   agentsManifestV1Schema,
   manifestLockV1Schema,
+  manifestLockV2Schema,
   managedIndexV1Schema,
   providerOverrideV1Schema,
   behaviorMapV1Schema,
@@ -414,7 +410,7 @@ export type BehaviorMap = z.infer<typeof behaviorMapV1Schema>;
 export type BehaviorMapEntry = z.infer<typeof behaviorMapEntrySchema>;
 export type BehaviorConfig = z.infer<typeof behaviorConfigSchema>;
 export type AgentsManifest = z.infer<typeof agentsManifestV1Schema>;
-export type ManifestLock = z.infer<typeof manifestLockV1Schema>;
+export type ManifestLock = z.infer<typeof manifestLockSchema>;
 export type ManagedIndex = z.infer<typeof managedIndexV1Schema>;
 export type RegistryManifest = z.infer<typeof registryManifestSchema>;
 export type PresetDefinition = z.infer<typeof presetDefinitionSchema>;
@@ -437,7 +433,7 @@ export function parseManifest(input: unknown): AgentsManifest {
 }
 
 export function parseManifestLock(input: unknown): ManifestLock {
-  return parseVersionedDocument("lock", input, manifestLockV1Schema);
+  return parseVersionedDocument("lock", input, manifestLockSchema);
 }
 
 export function parseManagedIndex(input: unknown): ManagedIndex {

@@ -2,6 +2,7 @@ import { LATEST_VERSION_BY_KIND } from "@madebywild/agent-harness-manifest";
 import type { HarnessPaths } from "../paths.js";
 import {
   collectManagedSourcePaths,
+  collectSourceCandidates,
   loadLock,
   loadManagedIndex,
   loadManifest,
@@ -108,6 +109,6 @@ export async function removeLockEntityRecord(
 
 export async function writeManagedSourceIndex(paths: HarnessPaths, manifest: AgentsManifest): Promise<void> {
   const index = await readManagedIndexOrDefault(paths);
-  index.managedSourcePaths = collectManagedSourcePaths(manifest);
+  index.managedSourcePaths = collectManagedSourcePaths(manifest, new Set(await collectSourceCandidates(paths)));
   await writeManagedIndex(paths, index);
 }

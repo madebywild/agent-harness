@@ -7,7 +7,6 @@ import {
   renderCodexHookConfigObject,
   renderCopilotHookConfig,
   renderCursorHookConfig,
-  resolveCodexNotifyCommand,
   resolveHookTargetPath,
 } from "../src/provider-adapters/hooks.ts";
 import type { CanonicalHook, ProviderOverride } from "../src/types.ts";
@@ -314,31 +313,6 @@ test("renderCursorHookConfig enforces strict vs best_effort for unsupported capa
   assert.deepEqual(rendered.hooks, {});
 });
 
-test("resolveCodexNotifyCommand ignores unsupported events in best_effort mode", () => {
-  const hooks: CanonicalHook[] = [
-    {
-      id: "guard",
-      mode: "strict",
-      events: {
-        pre_tool_use: [
-          {
-            type: "command",
-            command: "echo pre-tool",
-          },
-        ],
-        turn_complete: [
-          {
-            type: "notify",
-            command: ["python3", "scripts/on_turn_complete.py"],
-          },
-        ],
-      },
-    },
-  ];
-
-  assert.deepEqual(resolveCodexNotifyCommand(hooks), ["python3", "scripts/on_turn_complete.py"]);
-});
-
 test("renderCodexHookConfigObject maps all supported lifecycle events and enables the canonical feature flag", () => {
   const hooks: CanonicalHook[] = [
     {
@@ -445,12 +419,12 @@ test("hook capabilities reverse-map native Codex and Claude events", () => {
   assert.equal(nativeToCanonicalHookEvent("codex", "PermissionRequest"), "permission_request");
   assert.equal(nativeToCanonicalHookEvent("codex", "SubagentStart"), "subagent_start");
   assert.equal(nativeToCanonicalHookEvent("codex", "PostCompact"), "post_compact");
-  assert.equal(nativeToCanonicalHookEvent("codex", "SessionEnd"), undefined);
+  assert.equal(nativeToCanonicalHookEvent("codex", "SessionEnd"), "session_end");
   assert.equal(nativeToCanonicalHookEvent("claude", "SessionEnd"), "session_end");
   assert.equal(nativeToCanonicalHookEvent("copilot", "preCompact"), "pre_compact");
 });
 
-test("non-Codex providers reject statusMessage in strict mode", () => {
+test("Claude accepts statusMessage while Copilot and Cursor reject it", () => {
   const hook: CanonicalHook = {
     id: "status",
     mode: "strict",
@@ -465,7 +439,7 @@ test("non-Codex providers reject statusMessage in strict mode", () => {
     },
   };
 
-  assert.throws(() => renderClaudeHookSettings([hook]), /HOOK_EVENT_UNSUPPORTED/u);
+  assert.match(renderClaudeHookSettings([hook]), /"statusMessage": "Checking"/u);
   assert.throws(() => renderCopilotHookConfig([hook]), /HOOK_EVENT_UNSUPPORTED/u);
   assert.throws(() => renderCursorHookConfig([hook]), /HOOK_EVENT_UNSUPPORTED/u);
 });
@@ -476,7 +450,7 @@ test("renderCodexHookConfigObject throws for unsupported events in strict mode",
       id: "guard",
       mode: "strict",
       events: {
-        session_end: [
+        task_created: [
           {
             type: "command",
             command: "echo nope",
@@ -487,37 +461,6 @@ test("renderCodexHookConfigObject throws for unsupported events in strict mode",
   ];
 
   assert.throws(() => renderCodexHookConfigObject(hooks), /HOOK_EVENT_UNSUPPORTED/u);
-});
-
-test("resolveCodexNotifyCommand rejects conflicting notify commands", () => {
-  const hooks: CanonicalHook[] = [
-    {
-      id: "guard-a",
-      mode: "strict",
-      events: {
-        turn_complete: [
-          {
-            type: "notify",
-            command: ["python3", "scripts/a.py"],
-          },
-        ],
-      },
-    },
-    {
-      id: "guard-b",
-      mode: "strict",
-      events: {
-        turn_complete: [
-          {
-            type: "notify",
-            command: ["python3", "scripts/b.py"],
-          },
-        ],
-      },
-    },
-  ];
-
-  assert.throws(() => resolveCodexNotifyCommand(hooks), /HOOK_NOTIFY_CONFLICT/u);
 });
 
 test("parseCanonicalHookDocument accepts new Claude-aligned events", () => {
@@ -603,4 +546,37 @@ test("non-Claude providers throw on new events under strict mode", () => {
   assert.throws(() => renderCopilotHookConfig([hook]), /HOOK_EVENT_UNSUPPORTED/u);
   assert.throws(() => renderCursorHookConfig([hook]), /HOOK_EVENT_UNSUPPORTED/u);
   assert.throws(() => renderCodexHookConfigObject([hook]), /HOOK_EVENT_UNSUPPORTED/u);
+});
+
+test("grouped hooks retain literal matcher names and refuse unrepresentable platform guards", () => {
+  const hook: CanonicalHook = {
+    id: "narrow",
+    mode: "strict",
+    events: {
+      pre_tool_use: [
+        { type: "command", matcher: "__all__", command: "check-matching" },
+        { type: "command", command: "check-every-tool" },
+      ],
+    },
+  };
+  assert.deepEqual(JSON.parse(renderClaudeHookSettings([hook])).hooks.PreToolUse, [
+    { matcher: "__all__", hooks: [{ type: "command", command: "check-matching" }] },
+    { hooks: [{ type: "command", command: "check-every-tool" }] },
+  ]);
+  const platform: CanonicalHook = {
+    id: "platform",
+    mode: "strict",
+    events: { pre_tool_use: [{ type: "command", command: "cross-platform", bash: "posix-command" }] },
+  };
+  assert.throws(() => renderClaudeHookSettings([platform]), /platform-specific/u);
+  const config = renderCodexHookConfigObject([platform]);
+  assert.deepEqual(config?.hooks, {
+    PreToolUse: [{ hooks: [{ type: "command", command: "posix-command", command_windows: "cross-platform" }] }],
+  });
+  const slow: CanonicalHook = {
+    id: "slow",
+    mode: "strict",
+    events: { interrupt: [{ type: "command", command: "cleanup", timeout: 4 }] },
+  };
+  assert.throws(() => renderCodexHookConfigObject([slow]), /greater than 3/u);
 });

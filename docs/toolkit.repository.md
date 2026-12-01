@@ -33,7 +33,7 @@ Encapsulates filesystem persistence/parsing for manifest, lock, managed-index, s
 - hook JSON
 - prompt-section/skill/MCP/subagent/hook override sidecar YAMLs
 
-`collectManagedSourcePaths` derives registered managed paths from manifest entities (`sourcePath` + `overrides[provider]`) using strict relative normalization:
+`collectManagedSourcePaths` derives registered managed paths from manifest entities and the source scan. It includes declared paths and any existing conventional override for a registered entity and known provider. Paths use strict relative normalization:
 
 - no absolute paths
 - no Windows drive-prefixed paths

@@ -90,6 +90,7 @@ interface CommandOutputBase<TFamily extends string, TData> {
   exitCode: number;
   runtime?: {
     blockUntilExit: Promise<unknown>;
+    retry?: () => Promise<unknown>;
   };
 }
 

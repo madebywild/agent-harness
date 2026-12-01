@@ -50,8 +50,9 @@ export async function handleInit(
             {
               code: "INIT_U_HAUL_APPLY_FAILED",
               severity: "error",
-              message: "U-Haul imported sources, but apply reported error diagnostics.",
+              message: "Import preflight failed. Native files are still in place.",
             },
+            ...(uHaul.diagnostics ?? []),
           ]
         : [],
       exitCode: hasApplyErrors ? 1 : 0,
@@ -59,9 +60,7 @@ export async function handleInit(
         force: input.force,
         uHaul,
         message: hasApplyErrors
-          ? uHaul.noOp
-            ? "Initialized .harness workspace. U-Haul found no legacy assets to import, but apply reported errors."
-            : "Initialized .harness workspace and completed U-Haul legacy import, but apply reported errors."
+          ? "Import preflight failed. See the provider diagnostics."
           : uHaul.noOp
             ? "Initialized .harness workspace. U-Haul found no legacy assets to import."
             : "Initialized .harness workspace and completed U-Haul legacy import.",
@@ -101,15 +100,17 @@ export async function handleInit(
     await engine.applyPreset(preset);
   }
 
-  const runtime = delegateProvider
-    ? {
-        blockUntilExit: (dependencies?.launchDelegate ?? launchDelegatedInit)({
+  if (delegateProvider) await engine.enableProvider(delegateProvider);
+
+  const launch = delegateProvider
+    ? () =>
+        (dependencies?.launchDelegate ?? launchDelegatedInit)({
           cwd: context.cwd,
           env: context.env,
           provider: delegateProvider,
-        }),
-      }
+        })
     : undefined;
+  const runtime = launch ? { blockUntilExit: launch(), retry: launch } : undefined;
 
   return {
     family: "init",

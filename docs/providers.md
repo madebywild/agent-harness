@@ -12,64 +12,28 @@ Supported providers:
 - Anthropic Claude Code (`claude`)
 - GitHub Copilot (`copilot`)
 - Cursor (`cursor`)
+- Google Antigravity CLI (`antigravity`)
 
 ## Canonical entity coverage
 
-| Entity Type | Codex | Claude | Copilot | Cursor |
-| --- | --- | --- | --- | --- |
-| `prompt_section` | Yes | Yes | Yes | No (v1) |
-| `skill` | Yes | Yes | Yes | Yes |
-| `mcp_config` | Yes | Yes | Yes | Yes |
-| `subagent` | Yes | Yes | Yes | Yes |
-| `hook` | Yes (`[hooks]` + `notify`) | Yes | Yes | Yes |
-| `settings` | Yes | Yes | Yes | No (v1) |
-| `command` | No | Yes | Yes | No (v1) |
+| Entity | Codex | Claude | Copilot | Cursor | Antigravity |
+| --- | --- | --- | --- | --- | --- |
+| Prompt sections | Yes | Yes | Yes | — | Yes |
+| Skills, MCP, subagents, command hooks | Yes | Yes | Yes | Yes | Yes |
+| Project settings | Yes | Yes | Yes | — | Limited |
+| Commands | — | Yes | Yes | — | — |
 
 The "Prompt" output rows below are the single system-prompt artifact each provider generates. All
-enabled `prompt_section` entities compose into it (bodies joined in `order` then id). Cursor emits
+enabled `prompt_section` entities compose into it in manifest array order. Cursor emits
 no prompt artifact.
 
 Authoring examples: [Hook Authoring Guide](./hook-authoring.md)
 
 ## 1. OpenAI Codex
 
-### Native configuration locations
+Codex reads repository skills from `.agents/skills/<id>/` and custom agents from `.codex/agents/<id>.toml`. Each agent file supplies `name`, `description`, and `developer_instructions`. Model options and supported feature or skill restrictions belong in its Codex override. Use the parent configuration for sandbox policy and MCP. The framework reports unsupported agent options during planning. [OpenAI custom agents](https://learn.chatgpt.com/docs/agent-configuration/subagents)
 
-- Prompt: `AGENTS.md`
-- Skills: `.codex/skills/<skill-id>/`
-- Provider state: `.codex/config.toml`
-
-### Harness mapping
-
-| Entity Type | Default Output Path | Format |
-| --- | --- | --- |
-| Prompt | `AGENTS.md` | Markdown |
-| Skills | `.codex/skills/<skill-id>/` | Markdown/JSON |
-| MCP Config | `.codex/config.toml` (`[mcp_servers.<id>]`) | TOML |
-| Subagents | `.codex/config.toml` (`[agents.<id>]`) | TOML |
-| Hooks | `.codex/config.toml` (`[hooks]`, `notify = [...]`) | TOML |
-
-### Hook notes
-
-- Codex projects canonical `session_start`, `prompt_submit`, `pre_tool_use`, `permission_request`, `post_tool_use`, `subagent_start`, `subagent_stop`, `pre_compact`, `post_compact`, and `stop` into inline `[hooks]` tables in `.codex/config.toml`.
-- Codex also keeps canonical `turn_complete` as legacy `notify = [...]` output for current compatibility.
-- When inline hooks are present, `harness` emits `[features] hooks = true`; `codex_hooks` is treated as a deprecated upstream alias during import.
-- Matcher is supported for projected Codex `session_start`, `pre_tool_use`, `permission_request`, `post_tool_use`, `subagent_start`, `subagent_stop`, `pre_compact`, and `post_compact` events (`prompt_submit` and `stop` ignore it).
-- `statusMessage` is supported for Codex lifecycle command hooks.
-- `cwd` and `env` command fields are unsupported for Codex inline hook projection and fail in strict mode.
-- Multiple distinct notify commands across enabled hooks fail with `HOOK_NOTIFY_CONFLICT`.
-
-### Skill notes
-
-- `harness` manages project-layer Codex skills under `.codex/skills/`.
-- Current Codex upstream implementations also scan repo `.agents/skills/` roots in addition to project-layer `.codex/skills/`.
-
-### Subagent notes
-
-- Codex subagents render inline under `[agents.<id>]` in `.codex/config.toml`; harness does not migrate them to
-  `.codex/agents/*.toml`.
-- Supported Codex-specific override options: `model`, `tools`, `reasoning` / `model_reasoning_effort`,
-  `sandbox_mode`, `mcp_servers`, `skills.config`, `nickname_candidates`.
+MCP servers, project settings and lifecycle hooks share `.codex/config.toml`. A project `turn_complete` notification produces a diagnostic. To run code at `Stop`, author a command that handles that event's input. When two entities define incompatible settings for the same field, planning reports `SETTINGS_CONFLICT`.
 
 ## 2. Anthropic Claude Code
 
@@ -100,7 +64,7 @@ Authoring examples: [Hook Authoring Guide](./hook-authoring.md)
 ### Subagent notes
 
 - Claude frontmatter always includes `name` and `description`.
-- Supported Claude-specific override options: `model`, `tools`, `disallowedTools`, `permissionMode`, `mcpServers`, `maxTurns`.
+- Overrides support tool and permission settings, `model`, `maxTurns`, `skills`, nested `mcpServers` and `hooks`, plus `memory`, `background`, `effort`, `isolation`, `color` and `initialPrompt`. Agents can also set `omitClaudeMd`, `autoCompactWindow`, or `experimental.cacheTtl`. [Anthropic frontmatter reference](https://code.claude.com/docs/en/sub-agents#frontmatter-reference)
 
 ## 3. GitHub Copilot
 
@@ -169,36 +133,15 @@ Authoring examples: [Hook Authoring Guide](./hook-authoring.md)
 - Cursor-specific frontmatter fields: `model`, `readonly`, `is_background`.
 - Value precedence: provider override `options` first, then canonical subagent frontmatter metadata.
 
-## Provider defaults
+## Google Antigravity CLI
 
-```ts
-const PROVIDER_DEFAULTS = {
-  codex: {
-    promptTarget: "AGENTS.md",
-    skillRoot: ".codex/skills",
-    mcpTarget: ".codex/config.toml",
-    hookTarget: ".codex/config.toml",
-  },
-  claude: {
-    promptTarget: "CLAUDE.md",
-    skillRoot: ".claude/skills",
-    mcpTarget: ".mcp.json",
-    hookTarget: ".claude/settings.json",
-  },
-  copilot: {
-    promptTarget: ".github/copilot-instructions.md",
-    skillRoot: ".github/skills",
-    mcpTarget: ".vscode/mcp.json",
-    hookTarget: ".github/hooks/harness.generated.json",
-  },
-  cursor: {
-    promptTarget: ".cursor/prompt.md", // placeholder only; prompt projection is disabled in v1
-    skillRoot: ".cursor/skills",
-    mcpTarget: ".cursor/mcp.json",
-    hookTarget: ".cursor/hooks.json",
-  },
-};
-```
+Enable the provider with `harness provider enable antigravity`. Both Antigravity and Codex discover `AGENTS.md` and `.agents/skills/<id>/`. The lock records both providers when they generate identical native files from the same entities. Removing one provider retains the other provider's files. A divergent projection or colliding path override produces a diagnostic. Package targets work when the CLI starts in that package. [Customization discovery](https://antigravity.google/docs/customization-discovery)
+
+Subagents render to `.agents/agents/<id>.md`. The default frontmatter enables delegation and sets `mainAgent: false`. Use the Antigravity override to set the tool allowlist, model tier, command execution policy or main-agent eligibility. [Google custom agents](https://antigravity.google/docs/subagents)
+
+The MCP output is `.agents/mcp_config.json` with an `mcpServers` map. Local servers use `command`, remote Streamable HTTP servers use `serverUrl`. The adapter rejects SSE and unsupported environment interpolation. [Google MCP reference](https://antigravity.google/docs/mcp)
+
+In `.agents/hooks.json`, each canonical hook ID names one group. Tool events contain matcher groups. SessionStart, Stop, PreInvocation and PostInvocation contain command arrays. Strict mode blocks unsupported projections. Best-effort mode reports each skipped capability. Project settings support `personal_customization_dir` in `.gemini/config.json`. [Google hooks reference](https://antigravity.google/docs/hooks)
 
 ## MCP server root key differences
 
@@ -206,7 +149,9 @@ const PROVIDER_DEFAULTS = {
 | --- | --- |
 | Codex | `mcp_servers` (TOML tables) |
 | Claude | `mcpServers` |
+| Antigravity | `mcpServers` |
 | Copilot | `servers` |
+| Cursor | `mcpServers` |
 
 ## Provider enablement
 
@@ -215,6 +160,7 @@ npx harness provider enable codex
 npx harness provider enable claude
 npx harness provider enable copilot
 npx harness provider enable cursor
+npx harness provider enable antigravity
 ```
 
 Only enabled providers generate artifacts.
@@ -228,13 +174,13 @@ version: 1
 targetPath: "custom/path/output.file"
 ```
 
-For hook entities the default sidecar path is:
+Existing entities can use the conventional sidecar path for a newly enabled provider without editing the manifest. An explicit path in the manifest takes precedence. Hooks use this convention.
 
 - `.harness/src/hooks/<id>.overrides.<provider>.yaml`
 
 ## Generated output formatting
 
-Every file `harness apply` writes is serialized by `stableStringify`
+Generated JSON is serialized by `stableStringify`
 (`packages/toolkit/src/utils.ts`): keys sorted, two-space indent, trailing newline, and — because it
 is `JSON.stringify` under the hood — one array element per line regardless of length.
 

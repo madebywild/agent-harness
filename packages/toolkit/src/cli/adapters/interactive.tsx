@@ -9,13 +9,13 @@ import {
   type TextPromptProps,
 } from "@madebywild/agent-harness-tui";
 import { Box, render, Static, Text, useApp, useInput } from "ink";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { resolveHarnessPaths } from "../../paths.js";
 import { listBuiltinPresets, summarizePreset } from "../../presets.js";
 import type { Diagnostic, SkillDiscoveryResult } from "../../types.js";
 import { CLI_ENTITY_TYPES } from "../../types.js";
 import type { LegacyAssetsDetection } from "../../u-haul.js";
-import { detectLegacyAssets } from "../../u-haul.js";
+import { detectLegacyAssets, U_HAUL_DEFAULT_PRECEDENCE } from "../../u-haul.js";
 import { exists } from "../../utils.js";
 import { runDoctor } from "../../versioning/doctor.js";
 import { getCommandDefinition } from "../command-registry.js";
@@ -663,7 +663,9 @@ export function App({ api, presets, workspaceStatus, onExit }: AppProps) {
   const [step, setStep] = useState<WizardStep>(() => initialStepFromStatus(workspaceStatus));
   const [pastLines, setPastLines] = useState([{ id: 0, text: "Harness interactive mode" }]);
   const nextLineId = useRef(1);
-  const [exitCode, setExitCode] = useState(0);
+  const session = useRef({ exitCode: 0, onExit });
+  session.current.onExit = onExit;
+  useLayoutEffect(() => () => session.current.onExit(session.current.exitCode), []);
 
   const addPastLine = useCallback((text: string) => {
     const id = nextLineId.current++;
@@ -686,11 +688,8 @@ export function App({ api, presets, workspaceStatus, onExit }: AppProps) {
   }, [step]);
 
   useEffect(() => {
-    if (step.type === "done") {
-      onExit(exitCode);
-      exit();
-    }
-  }, [step, exitCode, exit, onExit]);
+    if (step.type === "done") exit();
+  }, [step, exit]);
 
   const renderCurrentStep = () => {
     if (step.type === "onboarding") {
@@ -699,8 +698,9 @@ export function App({ api, presets, workspaceStatus, onExit }: AppProps) {
           api={api}
           presets={presets}
           legacyAssets={workspaceStatus?.state === "missing" ? workspaceStatus.legacyAssets : undefined}
-          onComplete={() => {
-            addPastLine("Onboarding complete.");
+          onFinish={(completed) => {
+            if (!completed) session.current.exitCode = 1;
+            addPastLine(completed ? "Onboarding complete." : "Onboarding stopped before completion.");
             setStep({ type: "select-command" });
           }}
         />
@@ -903,13 +903,13 @@ export function App({ api, presets, workspaceStatus, onExit }: AppProps) {
           input={input}
           api={api}
           onDone={(output, code) => {
-            if (code !== 0) setExitCode(code);
+            if (code !== 0) session.current.exitCode = code;
             const lines: string[] = [];
             renderTextOutput(output, (line) => lines.push(line));
             setStep({ type: "show-output", label, lines, isError: code !== 0 });
           }}
           onError={(message) => {
-            setExitCode(1);
+            session.current.exitCode = 1;
             setStep({
               type: "show-output",
               label,
@@ -946,7 +946,68 @@ interface RunningStepProps {
   onError: (message: string) => void;
 }
 
+interface DelegateWait {
+  finished: Promise<{ error?: string }>;
+  retry?: () => Promise<unknown>;
+}
+
+function waitForDelegate(task: Promise<unknown>, retry?: () => Promise<unknown>): DelegateWait {
+  return {
+    retry,
+    finished: task.then(
+      () => ({}),
+      (err: unknown) => ({ error: err instanceof Error ? err.message : String(err) }),
+    ),
+  };
+}
+
+function DelegateStep({
+  wait,
+  onDone,
+  onError,
+}: {
+  wait: DelegateWait;
+  onDone: () => void;
+  onError: (message: string) => void;
+}) {
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState<string>();
+  const callbacks = useRef({ onDone, onError });
+  callbacks.current = { onDone, onError };
+  useEffect(() => {
+    let active = true;
+    // The retry prompt must release the terminal before the next child inherits it.
+    const finished =
+      attempt > 0 && wait.retry ? waitForDelegate(Promise.resolve().then(wait.retry)).finished : wait.finished;
+    void finished.then((result) => {
+      if (!active) return;
+      if (result.error === undefined) callbacks.current.onDone();
+      else if (wait.retry) setError(result.error);
+      else callbacks.current.onError(result.error);
+    });
+    return () => {
+      active = false;
+    };
+  }, [attempt, wait]);
+  if (error === undefined) return null;
+  return (
+    <Box flexDirection="column">
+      <Text color="red">{error}</Text>
+      <ToggleConfirm
+        message="Retry the delegate in this workspace?"
+        defaultValue
+        onSubmit={(yes) => {
+          if (!yes || !wait.retry) return callbacks.current.onError(error);
+          setError(undefined);
+          setAttempt((previous) => previous + 1);
+        }}
+      />
+    </Box>
+  );
+}
+
 export function RunningStep({ label, input, api, onDone, onError }: RunningStepProps) {
+  const [delegate, setDelegate] = useState<{ output: CommandOutput; wait: DelegateWait }>();
   const callbacks = useRef({ onDone, onError });
   callbacks.current = { onDone, onError };
 
@@ -954,13 +1015,23 @@ export function RunningStep({ label, input, api, onDone, onError }: RunningStepP
     api
       .execute(input)
       .then((output) => {
-        callbacks.current.onDone(output, output.exitCode);
+        if (output.family === "init" && output.runtime) {
+          setDelegate({ output, wait: waitForDelegate(output.runtime.blockUntilExit, output.runtime.retry) });
+        } else callbacks.current.onDone(output, output.exitCode);
       })
       .catch((err: unknown) => {
         callbacks.current.onError(err instanceof Error ? err.message : String(err));
       });
   }, [api, input]);
 
+  if (delegate)
+    return (
+      <DelegateStep
+        wait={delegate.wait}
+        onDone={() => onDone(delegate.output, delegate.output.exitCode)}
+        onError={onError}
+      />
+    );
   return (
     <Box marginTop={1}>
       <Spinner label={`Running ${label}...`} />
@@ -1399,16 +1470,18 @@ type OnboardingSubStep =
   | { type: "add-prompt" }
   | { type: "running-add-prompt" }
   | { type: "running-apply" }
+  | { type: "apply-error"; message: string }
+  | { type: "waiting-delegate"; wait: DelegateWait }
   | { type: "complete"; summary: string[] };
 
 interface OnboardingWizardProps {
   api: InteractiveExecutionApi;
   presets: Array<{ id: string; name: string }>;
   legacyAssets?: LegacyAssetsDetection;
-  onComplete: () => void;
+  onFinish: (completed: boolean) => void;
 }
 
-function OnboardingWizard({ api, presets, legacyAssets, onComplete }: OnboardingWizardProps) {
+function OnboardingWizard({ api, presets, legacyAssets, onFinish }: OnboardingWizardProps) {
   const [subStep, setSubStep] = useState<OnboardingSubStep>({
     type: "welcome",
   });
@@ -1430,16 +1503,19 @@ function OnboardingWizard({ api, presets, legacyAssets, onComplete }: Onboarding
     return () => clearTimeout(timer);
   }, [subStep.type, revealIndex, fullText.length]);
 
-  useInput((_input, key) => {
-    if (subStep.type === "welcome" && key.return) {
-      if (!animationDone) {
-        setRevealIndex(fullText.length);
-        setAnimationDone(true);
-      } else {
-        setSubStep(legacyAssets?.hasLegacyAssets ? { type: "u-haul-offer" } : { type: "preset" });
+  useInput(
+    (_input, key) => {
+      if (subStep.type === "welcome" && key.return) {
+        if (!animationDone) {
+          setRevealIndex(fullText.length);
+          setAnimationDone(true);
+        } else {
+          setSubStep(legacyAssets?.hasLegacyAssets ? { type: "u-haul-offer" } : { type: "preset" });
+        }
       }
-    }
-  });
+    },
+    { isActive: subStep.type !== "waiting-delegate" && !(subStep.type === "running-init" && subStep.delegate) },
+  );
 
   // Single effect for all async onboarding actions, guarded by ref.
   // Uses else-if so only one branch can fire per render cycle.
@@ -1474,6 +1550,13 @@ function OnboardingWizard({ api, presets, legacyAssets, onComplete }: Onboarding
             return;
           }
           summaryRef.current.push("Initialized .harness/ workspace");
+          if (output.family === "init" && output.runtime) {
+            setSubStep({
+              type: "waiting-delegate",
+              wait: waitForDelegate(output.runtime.blockUntilExit, output.runtime.retry),
+            });
+            return;
+          }
           if (subStep.uHaul) {
             summaryRef.current.push("Imported legacy assets via u-haul");
             setSubStep({ type: "complete", summary: summaryRef.current });
@@ -1535,13 +1618,18 @@ function OnboardingWizard({ api, presets, legacyAssets, onComplete }: Onboarding
       runningRef.current = true;
       api
         .execute({ command: "apply" })
-        .then(() => {
+        .then((output) => {
+          if (output.exitCode !== 0) {
+            const lines: string[] = [];
+            renderTextOutput(output, (line) => lines.push(line));
+            setSubStep({ type: "apply-error", message: lines.join("\n") });
+            return;
+          }
           summaryRef.current.push("Applied workspace (generated provider artifacts)");
           setSubStep({ type: "complete", summary: summaryRef.current });
         })
         .catch((err: unknown) => {
-          summaryRef.current.push(`Warning: apply failed (${err instanceof Error ? err.message : String(err)})`);
-          setSubStep({ type: "complete", summary: summaryRef.current });
+          setSubStep({ type: "apply-error", message: err instanceof Error ? err.message : String(err) });
         })
         .finally(() => {
           runningRef.current = false;
@@ -1583,12 +1671,10 @@ function OnboardingWizard({ api, presets, legacyAssets, onComplete }: Onboarding
   }
 
   if (subStep.type === "u-haul-precedence") {
-    const options = [
-      { label: "claude (default)", value: "claude" },
-      { label: "codex", value: "codex" },
-      { label: "copilot", value: "copilot" },
-      { label: "cursor", value: "cursor" },
-    ];
+    const options = U_HAUL_DEFAULT_PRECEDENCE.map((provider, i) => ({
+      value: provider,
+      label: i === 0 ? provider + " (default)" : provider,
+    }));
     return (
       <Box flexDirection="column" marginTop={1}>
         <Text bold>Step 2/2 — U-Haul precedence</Text>
@@ -1673,6 +1759,28 @@ function OnboardingWizard({ api, presets, legacyAssets, onComplete }: Onboarding
     );
   }
 
+  if (subStep.type === "waiting-delegate") {
+    return (
+      <DelegateStep
+        wait={subStep.wait}
+        onDone={() => setSubStep({ type: "running-apply" })}
+        onError={() => onFinish(false)}
+      />
+    );
+  }
+  if (subStep.type === "apply-error") {
+    return (
+      <Box flexDirection="column">
+        <Text color="red">{subStep.message}</Text>
+        <ToggleConfirm
+          message="Retry apply?"
+          defaultValue
+          onSubmit={(yes) => (yes ? setSubStep({ type: "running-apply" }) : onFinish(false))}
+        />
+      </Box>
+    );
+  }
+
   if (subStep.type === "init-error") {
     return (
       <Box flexDirection="column" marginTop={1}>
@@ -1717,7 +1825,7 @@ function OnboardingWizard({ api, presets, legacyAssets, onComplete }: Onboarding
                 }
                 return;
               }
-              onComplete();
+              onFinish(false);
             }}
           />
         </Box>
@@ -1806,7 +1914,7 @@ function OnboardingWizard({ api, presets, legacyAssets, onComplete }: Onboarding
   }
 
   if (subStep.type === "complete") {
-    return <OnboardingComplete summary={subStep.summary} onDismiss={onComplete} />;
+    return <OnboardingComplete summary={subStep.summary} onDismiss={() => onFinish(true)} />;
   }
 
   return null;

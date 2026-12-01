@@ -1,38 +1,15 @@
-# `packages/toolkit/src/provider-adapters/mcp.ts`
+# MCP projection
 
-## Purpose
+The adapters merge the canonical `servers` map and compare definitions by server ID after translating each entry. Conflicting definitions stop the plan. Sources can also use an `mcpServers` wrapper or a bare map.
 
-Provides MCP-specific composition logic shared by provider adapters.
+| Provider | Remote endpoint | Headers |
+| --- | --- | --- |
+| Codex | `url` in a TOML server table | `http_headers`, `env_http_headers`, or `bearer_token_env_var` |
+| Claude Code | `type: http` and `url`, or explicitly requested SSE | `headers`, including native environment references |
+| Antigravity | `serverUrl` in the `mcpServers` map | `headers` for literals, native auth options where supplied |
+| Copilot and Cursor | `url` | Provider JSON payload |
 
-## Exports
+For Codex, a complete `${NAME}` header value becomes a runtime environment reference. An Authorization header of the form `Bearer ${NAME}` becomes `bearer_token_env_var`. A stdio server can inherit a variable of the same name through `env_vars`. The adapter diagnoses unsupported translations before writing any file. Antigravity supports Streamable HTTP and stdio. Claude also supports explicit SSE.
 
-- `resolveMcpTargetPath(provider, defaultTargetPath, configs, overrideByEntity?)`
-- `mergeMcpServers(configs)`
-- `normalizeMcpServerUrlField(server)`
-- `normalizeMcpServersUrlField(servers)`
 
-## `resolveMcpTargetPath`
-
-- Collects `override.targetPath` values for participating MCP entities.
-- Rejects conflicting target paths with an error.
-- Uses the single override target if present, otherwise provider default target.
-- Normalizes all returned paths as strict relative paths (rejects absolute paths, Windows drive-prefixed paths, `..` segments, and paths that resolve to `"."`).
-
-## `mergeMcpServers`
-
-- Extracts server objects from each config (`servers`, `mcpServers`, or root object fallback).
-- Normalizes each server definition with `normalizeMcpServerUrlField` before merging, so collision comparison sees
-  equivalent `serverUrl`/`url` definitions as identical.
-- Merges all servers by server ID.
-- Rejects conflicting definitions for the same server ID.
-- Returns deterministically key-sorted merged server map.
-
-## `normalizeMcpServerUrlField` / `normalizeMcpServersUrlField`
-
-Every supported provider (Claude Code `.mcp.json`, GitHub Copilot `.vscode/mcp.json`, Cursor `.cursor/mcp.json`, and
-OpenAI Codex CLI `.codex/config.toml`) reads a remote MCP server's endpoint from a field named `url` — there is no
-provider that expects `serverUrl`. These helpers rewrite a `serverUrl` key to `url` (dropping `serverUrl`, and
-preferring an existing `url` if both are present) so `serverUrl` is accepted as a legacy authoring alias without ever
-leaking into a rendered artifact. `mergeMcpServers` calls this automatically for every provider; adapters that build
-server maps outside of `mergeMcpServers` (for example Codex subagent-scoped `mcp_servers` overrides) call
-`normalizeMcpServersUrlField` directly.
+A Codex server can carry native per-tool approval policy and its `http_headers_helper`. Claude accepts `headersHelper` on remote servers. Helpers keep their provider’s execution and trust rules. A projection to a provider with incompatible OAuth or per-tool options reports the affected server before any output is written. [Codex MCP configuration](https://learn.chatgpt.com/docs/config-file/config-reference) [Claude MCP authentication](https://code.claude.com/docs/en/mcp#use-dynamic-headers-for-custom-authentication)

@@ -11,7 +11,6 @@ Shared hook projection utilities for provider adapters.
 - `renderCopilotHookConfig(hooks)`
 - `renderCursorHookConfig(hooks)`
 - `renderCodexHookConfigObject(hooks)`
-- `resolveCodexNotifyCommand(hooks)`
 
 Provider event names and matcher support are shared through `hook-capabilities.ts` so forward rendering and `u-haul`
 reverse imports use the same mapping.
@@ -47,14 +46,15 @@ reverse imports use the same mapping.
 ### Codex
 
 - Maps canonical `session_start`, `prompt_submit`, `pre_tool_use`, `permission_request`, `post_tool_use`, `subagent_start`,
-  `subagent_stop`, `pre_compact`, `post_compact`, and `stop` into Codex inline `[hooks]` tables.
+  `subagent_stop`, `pre_compact`, `post_compact`, `session_end`, `interrupt`, `pre_model_request`, `post_model_request` and `stop` into Codex inline `[hooks]` tables.
 - Emits `[features] hooks = true` when lifecycle hooks are projected.
-- Supports `statusMessage` on Codex lifecycle command handlers.
-- Projects canonical `turn_complete` as the legacy top-level `notify = [...]` command.
-- Normalizes either canonical `notify` or `command` `turn_complete` handlers into notify command arrays.
-- Returns one merged notify command, failing on incompatible multiple values (`HOOK_NOTIFY_CONFLICT`).
+- A Codex command can vary on Windows through `command_windows`. Linux and macOS must share one command. `SessionEnd` and `Interrupt` allow up to three seconds. [Codex hooks](https://learn.chatgpt.com/docs/hooks)
+
+### Antigravity
+
+Names each group after its hook entity. Only tool events use matcher groups. Claude and Antigravity require a common command across operating systems. Divergent platform commands follow the hook entity’s projection mode.
 
 ## Strict vs best-effort
 
 - `mode: "strict"`: unsupported provider capability throws `HOOK_EVENT_UNSUPPORTED`.
-- `mode: "best_effort"`: unsupported capability is skipped.
+- `mode: "best_effort"`: a skipped capability emits a `HOOK_PROJECTION_SKIPPED` warning in the plan.

@@ -127,7 +127,7 @@ test("behavior integration: unresolved behavior placeholder in JSON entity stays
 
   await fs.writeFile(
     path.join(cwd, ".harness/src/mcp/myserver.json"),
-    '{\n  "servers": {\n    "myserver": {\n      "command": "node",\n      "args": ["server.js"],\n      "note": {{behavior.effort}}\n    }\n  }\n}\n',
+    '{\n  "servers": {\n    "myserver": {\n      "command": "node",\n      "args": ["server.js"],\n      "env": {"EFFORT": {{behavior.effort}}}\n    }\n  }\n}\n',
   );
 
   const result = await engine.apply();

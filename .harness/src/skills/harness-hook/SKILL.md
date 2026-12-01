@@ -74,7 +74,7 @@ Recommendation: start with `"best_effort"` during development, switch to `"stric
 | `elicitation` | Yes (`Elicitation`) | No | No | No |
 | `elicitation_result` | Yes (`ElicitationResult`) | No | No | No |
 | `error` | No | Yes (`errorOccurred`) | No | No |
-| `turn_complete` | No | No | Yes (`notify`) | No |
+| `turn_complete` | No | No | No | No |
 
 ---
 
@@ -135,39 +135,11 @@ Recommendation: start with `"best_effort"` during development, switch to `"stric
 
 ### OpenAI Codex CLI
 
-- **Output file:** `.codex/config.toml` (keys: inline `[hooks]`, `[features] hooks = true`, and legacy `notify = [...]`)
-- **Supported canonical lifecycle events:** `session_start`, `prompt_submit`, `pre_tool_use`, `permission_request`, `post_tool_use`, `subagent_start`, `subagent_stop`, `pre_compact`, `post_compact`, `stop`
-- **Legacy notification event:** `turn_complete` renders to top-level `notify = [...]`
-- **Handler types:** lifecycle hooks accept `command`; `turn_complete` accepts `notify` and `command`, both normalized to a TOML notify command array
-- **Matcher:** supported for `session_start`, `pre_tool_use`, `permission_request`, `post_tool_use`, `subagent_start`, `subagent_stop`, `pre_compact`, and `post_compact` (`prompt_submit` and `stop` ignore it); unsupported matcher usage fails in `"strict"` mode
-- **Command options:** `timeout`/`timeoutSec` render as `timeout`; `statusMessage` is supported; `cwd` and `env` are unsupported
-- **Notify normalization rules:**
-  - `notify` handler: `command` field used directly; string values are wrapped as `["sh", "-lc", "<command>"]`; arrays pass through unchanged
-  - `command` handler: first available field among `command`, `bash`, `linux`, `osx`, `powershell`, `windows` is selected and wrapped the same way
-- **Conflict rule:** only one notify command is allowed across all enabled hook entities. If two hooks produce different notify commands, `apply` fails with `HOOK_NOTIFY_CONFLICT`.
-- **Lifecycle output shape:**
+Lifecycle command hooks render inline in `.codex/config.toml`. Claude and Codex support `statusMessage` and reject per-handler `cwd` and `env`. A project `turn_complete` notification is unsupported.
 
-```toml
-[features]
-hooks = true
+### Antigravity CLI
 
-[[hooks.PreToolUse]]
-matcher = "^Bash$"
-
-[[hooks.PreToolUse.hooks]]
-type = "command"
-command = "python3 scripts/check_bash.py"
-timeout = 30
-statusMessage = "Checking Bash command"
-```
-
-- **Notify output shape:**
-
-```toml
-notify = ["python3", "scripts/on_turn_complete.py"]
-```
-
-- **Official docs:** https://developers.openai.com/codex/hooks
+Named groups in `.agents/hooks.json` use the canonical entity ID. Only tool events take matchers. Author a portable command and optional timeout.
 
 ### Cursor
 
@@ -228,9 +200,9 @@ notify = ["python3", "scripts/on_turn_complete.py"]
 - `matcher` support is provider/event-dependent. Codex supports it on `session_start`, `pre_tool_use`, `permission_request`, `post_tool_use`, `subagent_start`, `subagent_stop`, `pre_compact`, and `post_compact` (`prompt_submit` and `stop` ignore it); Copilot does not support it.
 - `env` values must all be strings.
 - `timeoutSec` (or `timeout`) must be a positive number.
-- `statusMessage` is Codex lifecycle-hook only.
+- `statusMessage` is supported on Claude and Codex command hooks.
 
-### `notify` handler (Codex only)
+### Stored `notify` handler (unsupported by project adapters)
 
 ```json
 {
@@ -343,59 +315,7 @@ timeout = 30
 statusMessage = "Checking Bash command"
 ```
 
-### 4) Codex turn-complete notification
-
-```json
-{
-  "mode": "strict",
-  "events": {
-    "turn_complete": [
-      {
-        "type": "notify",
-        "command": ["python3", "scripts/on_turn_complete.py"]
-      }
-    ]
-  }
-}
-```
-
-Codex output in `.codex/config.toml`:
-
-```toml
-notify = ["python3", "scripts/on_turn_complete.py"]
-```
-
-### 5) Cross-provider best_effort hook (all three providers)
-
-Covers `pre_tool_use` for Claude/Copilot/Codex and `turn_complete` for Codex in one file. Unsupported combinations are skipped rather than failing.
-
-```json
-{
-  "mode": "best_effort",
-  "events": {
-    "pre_tool_use": [
-      {
-        "type": "command",
-        "bash": "node scripts/pre_tool.js",
-        "powershell": "node scripts/pre_tool.js"
-      }
-    ],
-    "turn_complete": [
-      {
-        "type": "notify",
-        "command": ["python3", "scripts/on_turn_complete.py"]
-      }
-    ]
-  }
-}
-```
-
-Behavior:
-- Claude: receives `PreToolUse`; `turn_complete` is skipped.
-- Copilot: receives `preToolUse`; `turn_complete` is skipped.
-- Codex: receives `PreToolUse` plus `notify`.
-
----
+A `best_effort` hook reports each skipped capability in the plan.
 
 ## Common diagnostics
 
@@ -413,7 +333,6 @@ Behavior:
 | `HOOK_NOTIFY_EVENT_INVALID` | `notify` handler `event` is not `"agent-turn-complete"` |
 | `HOOK_NOTIFY_COMMAND_INVALID` | `notify` handler `command` is empty or wrong type |
 | `HOOK_EVENT_UNSUPPORTED` | Event is not supported by the target provider (strict mode) |
-| `HOOK_NOTIFY_CONFLICT` | Two Codex hooks produce different notify commands |
 | `HOOK_TARGET_CONFLICT` | Multiple hook entities for one provider resolve to different output paths |
 
 ---

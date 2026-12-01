@@ -143,6 +143,8 @@ describe("registry-backed workflow journey", { timeout: 300_000, concurrency: fa
   let platformRepo: RegistryRepoFixture;
 
   const CORP_PRESET = "corp-stack";
+  const reviewerOverride = ".harness/overrides/reviewer-codex.yaml";
+  const localOverride = "version: 1\nenabled: false\n";
 
   // ---- Phase 1: corp registry (categorized skills + prompt-sections + a preset embedding
   // every non-registry-sourceable entity type). Strict root: only skills/, prompt-sections/,
@@ -162,6 +164,7 @@ describe("registry-backed workflow journey", { timeout: 300_000, concurrency: fa
         ),
         "skills/engineering/reviewer/style-guide.md":
           "- Use 2-space indentation\n- Prefer const over let\n- No any types\n",
+        "skills/engineering/reviewer/OVERRIDES.codex.yaml": "version: 1\nenabled: true\n",
         // Non-registry-sourceable entity types are delivered through a preset that embeds them.
         "presets/corp-stack/preset.json": JSON.stringify(
           {
@@ -312,6 +315,16 @@ describe("registry-backed workflow journey", { timeout: 300_000, concurrency: fa
   test("phase 6 — force pull overwrites local changes with remote", async (t) => {
     if (skipIfContainerRuntimeUnavailable(t, unavailableReason)) return;
 
+    const manifestFile = ".harness/manifest.json";
+    const manifest = await readWorkspaceJson<ManifestJson>(workspace, manifestFile);
+    const overrides = manifest.entities.find((e) => e.id === "reviewer")?.overrides;
+    assert.ok(overrides?.codex);
+    await fs.mkdir(path.dirname(path.join(workspace, reviewerOverride)), { recursive: true });
+    await fs.rename(path.join(workspace, overrides.codex), path.join(workspace, reviewerOverride));
+    await fs.writeFile(path.join(workspace, reviewerOverride), localOverride);
+    overrides.codex = reviewerOverride;
+    await fs.writeFile(path.join(workspace, manifestFile), JSON.stringify(manifest));
+
     await corpRepo.updateFile(
       "skills/engineering/reviewer/SKILL.md",
       buildSkillFile("reviewer", "Corp code review standards", "# Corp Code Reviewer v2"),
@@ -321,6 +334,7 @@ describe("registry-backed workflow journey", { timeout: 300_000, concurrency: fa
     await runHarnessCli(workspace, ["registry", "pull", "skill", "reviewer", "--force"]);
     const skill = await readWorkspaceText(workspace, ".harness/src/skills/reviewer/SKILL.md");
     assert.match(skill, /Corp Code Reviewer v2/u);
+    assert.equal(await readWorkspaceText(workspace, reviewerOverride), localOverride);
   });
 
   // ---- Phase 7: second registry, selective pull by --registry ----------------------------
@@ -365,6 +379,7 @@ describe("registry-backed workflow journey", { timeout: 300_000, concurrency: fa
     const reviewer = await readWorkspaceText(workspace, ".harness/src/skills/reviewer/SKILL.md");
     const deployer = await readWorkspaceText(workspace, ".harness/src/skills/deployer/SKILL.md");
     assert.match(reviewer, /Corp Code Reviewer v3/u);
+    assert.equal(await readWorkspaceText(workspace, reviewerOverride), localOverride);
     assert.match(deployer, /Deployer v1/u, "platform skill untouched by corp-only pull");
   });
 

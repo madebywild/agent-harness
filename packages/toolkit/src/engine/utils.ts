@@ -105,7 +105,7 @@ export function manifestEntityTypeToCliEntityType(type: EntityType): CliEntityTy
 }
 
 export function isSkillOverrideFile(relativePath: string): boolean {
-  return /^OVERRIDES\.[^.]+\.ya?ml$/u.test(path.basename(relativePath));
+  return /^OVERRIDES\.[^.]+\.ya?ml$/u.test(relativePath);
 }
 
 export function computeSkillSourceSha(files: Array<{ path: string; sha256: string }>): string {

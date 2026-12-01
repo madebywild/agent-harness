@@ -10,10 +10,11 @@ import {
   type RegistryManifest,
   type RegistryRevision,
 } from "@madebywild/agent-harness-manifest";
+import { isSkillOverrideFile } from "./engine/utils.js";
 import { readPresetPackageFromDir } from "./preset-packages.js";
 import { listFilesRecursively } from "./repository.js";
 import type { EntityType, ProviderId, RegistryId, ResolvedPresetSource } from "./types.js";
-import { normalizeRelativePath, sha256, stableStringify } from "./utils.js";
+import { isTextFile, normalizeRelativePath, sha256, stableStringify } from "./utils.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -48,6 +49,8 @@ export interface FetchedPromptSectionEntity extends FetchedEntityBase {
 }
 
 export interface FetchedSkillFile {
+  mode?: number;
+  readonly encoding?: "base64";
   readonly path: string;
   readonly content: string;
   readonly sha256: string;
@@ -462,11 +465,14 @@ async function readSkillFiles(skillDir: string, registryId: string, skillId: str
   const loaded: FetchedSkillFile[] = [];
   for (const absolutePath of files) {
     const relativePath = normalizeRelativePath(path.relative(skillDir, absolutePath).replace(/\\/g, "/"));
-    const content = await fs.readFile(absolutePath, "utf8");
+    const bytes = await fs.readFile(absolutePath);
+    const encoding = isTextFile(bytes) ? undefined : "base64";
     loaded.push({
       path: relativePath,
-      content,
-      sha256: sha256(content),
+      content: bytes.toString(encoding ?? "utf8"),
+      encoding,
+      sha256: sha256(bytes),
+      mode: (await fs.stat(absolutePath)).mode & 0o777,
     });
   }
 
@@ -502,10 +508,6 @@ export async function cleanupTempDir(tempDir: string): Promise<void> {
   await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {
     // best-effort temp cleanup
   });
-}
-
-function isSkillOverrideFile(relativePath: string): boolean {
-  return /^OVERRIDES\.[^.]+\.ya?ml$/u.test(path.basename(relativePath));
 }
 
 function isNotFound(error: unknown): boolean {

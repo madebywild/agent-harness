@@ -22,6 +22,7 @@ export function createProviderAdapter(
 ): ProviderAdapter {
   const { id: provider, defaults, mcpRenderer } = definition;
 
+  const shared = provider === "codex" || provider === "antigravity";
   return {
     id: provider,
     async renderPromptSections(
@@ -49,6 +50,8 @@ export function createProviderAdapter(
           return {
             path: normalizeRelativePath(targetPath),
             content,
+            sharedNativePath:
+              shared && groupSections.every((section) => !overrideByEntity?.get(section.id)?.targetPath),
             ownerEntityId: uniqSorted(groupSections.map((section) => section.id)).join(","),
             provider,
             format: "markdown" as const,
@@ -72,6 +75,9 @@ export function createProviderAdapter(
       return files.map((file) => ({
         path: normalizeRelativePath(`${targetRoot}/${file.path}`),
         content: file.content,
+        encoding: file.encoding,
+        mode: file.mode,
+        sharedNativePath: shared && !override?.targetPath,
         ownerEntityId: input.id,
         provider,
         format: inferSkillFormat(file.path),
@@ -99,7 +105,7 @@ export function createProviderAdapter(
         .sort(([left], [right]) => left.localeCompare(right))
         .map(([targetPath, sources]) => ({
           path: targetPath,
-          content: mcpRenderer.render(mergeMcpServers(sources)),
+          content: mcpRenderer.render(mergeMcpServers(sources, provider)),
           ownerEntityId: sources
             .map((entry) => entry.id)
             .sort()

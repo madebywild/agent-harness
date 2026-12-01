@@ -120,9 +120,8 @@ test("doctor flags mixed-version state as migration incomplete", async () => {
 
   await engine.init();
 
-  const manifest = await readJson<Record<string, unknown>>(cwd, ".harness/manifest.json");
-  manifest.version = 0;
-  await writeJson(cwd, ".harness/manifest.json", manifest);
+  await engine.addSkill("mixed");
+  await fs.writeFile(path.join(cwd, ".harness/src/skills/mixed/OVERRIDES.codex.yaml"), "version: 0\n");
 
   const doctor = await engine.doctor();
   assert.ok(doctor.diagnostics.some((diagnostic) => diagnostic.code === "MIGRATION_INCOMPLETE"));
@@ -174,7 +173,7 @@ test("migrate creates backups and upgrades outdated manifest", async () => {
   assert.equal(backupManifest.version, 0);
 });
 
-test("migrate rebuilds managed-index to adopt desired output paths", async () => {
+test("migrate recovers only previously applied paths from the old lock", async () => {
   const cwd = await mkTmpRepo();
   const engine = new HarnessEngine(cwd);
 
@@ -194,6 +193,10 @@ test("migrate rebuilds managed-index to adopt desired output paths", async () =>
 
   const lock = await readJson<Record<string, unknown>>(cwd, ".harness/manifest.lock.json");
   lock.version = 0;
+  lock.outputs = (lock.outputs as Array<{ providers: string[] }>).map(({ providers, ...row }) => ({
+    ...row,
+    provider: providers[0],
+  }));
   await writeJson(cwd, ".harness/manifest.lock.json", lock);
 
   await writeJson(cwd, ".harness/managed-index.json", {
@@ -217,6 +220,72 @@ test("migrate rebuilds managed-index to adopt desired output paths", async () =>
     applyAfter.diagnostics.some((diagnostic) => diagnostic.code === "OUTPUT_COLLISION_UNMANAGED"),
     false,
   );
+});
+
+test("lock migration can retry failed index publication", async (t) => {
+  const root = await mkTmpRepo();
+  const engine = new HarnessEngine(root);
+  await engine.init();
+  const lockPath = ".harness/manifest.lock.json";
+  const indexPath = ".harness/managed-index.json";
+  const lock = await readJson<Record<string, unknown>>(root, lockPath);
+  await writeJson(root, lockPath, { ...lock, version: 1 });
+  await writeJson(root, indexPath, { version: 1, managedOutputPaths: ["unowned.md"], managedSourcePaths: [] });
+  const rename = fs.rename.bind(fs);
+  const fail = t.mock.method(fs, "rename", async (from, dest) => {
+    if (dest === path.join(root, indexPath)) throw new Error("index publication failed");
+    return rename(from, dest);
+  });
+  await assert.rejects(engine.migrate(), /index publication failed/u);
+  fail.mock.restore();
+  assert.equal((await readJson<typeof lock>(root, lockPath)).version, 1);
+  assert.equal((await engine.migrate()).success, true);
+  assert.deepEqual((await readJson<{ managedOutputPaths: string[] }>(root, indexPath)).managedOutputPaths, []);
+});
+
+test("migration upgrades a mixed lock and behavior map while preserving YAML comments", async () => {
+  const root = await mkTmpRepo();
+  const engine = new HarnessEngine(root);
+  await engine.init();
+  const lockPath = ".harness/manifest.lock.json";
+  const lock = await readJson<Record<string, unknown>>(root, lockPath);
+  await writeJson(root, lockPath, { ...lock, version: 1 });
+  const mapPath = path.join(root, ".harness/behavior.map.yaml");
+  const source = "# Team rules\nversion: 0 # schema version\nkeys: {}\n";
+  await fs.writeFile(mapPath, source);
+  const preview = await engine.migrate({ dryRun: true });
+  assert.ok(preview.actions.some((action) => action.kind === "behavior-map" && action.action === "migrate"));
+  assert.equal(await fs.readFile(mapPath, "utf8"), source);
+  assert.equal((await engine.migrate()).success, true);
+  assert.equal(await fs.readFile(mapPath, "utf8"), source.replace("version: 0", "version: 1"));
+  assert.equal((await engine.doctor()).healthy, true);
+});
+
+test("lock migration preserves a converted prompt's metadata and the user's file permissions", async () => {
+  const root = await mkTmpRepo();
+  const engine = new HarnessEngine(root);
+  await engine.init();
+  await engine.addPromptSection("system");
+  await engine.enableProvider("codex");
+  await engine.apply();
+  const lockPath = ".harness/manifest.lock.json";
+  const lock = await readJson<Record<string, unknown>>(root, lockPath);
+  const [entity] = lock.entities as Array<Record<string, unknown>>;
+  const [output] = lock.outputs as Array<Record<string, unknown>>;
+  assert.ok(entity && output);
+  const { providers: _providers, ...outputFields } = output;
+  await writeJson(root, lockPath, {
+    ...lock,
+    version: 1,
+    entities: [{ ...entity, type: "prompt" }],
+    outputs: [{ ...outputFields, provider: "codex" }],
+  });
+  const absolute = path.join(root, lockPath);
+  await fs.chmod(absolute, 0o600);
+  const migrated = await engine.migrate();
+  assert.equal(migrated.success, true, JSON.stringify(migrated.diagnostics));
+  assert.equal((await fs.stat(absolute)).mode & 0o777, 0o600);
+  assert.deepEqual((await readJson<typeof lock>(root, lockPath)).entities, [entity]);
 });
 
 test("migrate refuses to downgrade newer workspace files", async () => {
@@ -306,5 +375,5 @@ test("cli remove deletes source by default to avoid unregistered-source diagnost
   await runCli("validate");
 
   await assert.rejects(async () => fs.stat(path.join(cwd, ".harness/src/skills/temp-skill/SKILL.md")));
-  await assert.rejects(async () => fs.stat(path.join(cwd, ".codex/skills/temp-skill/SKILL.md")));
+  await assert.rejects(async () => fs.stat(path.join(cwd, ".agents/skills/temp-skill/SKILL.md")));
 });

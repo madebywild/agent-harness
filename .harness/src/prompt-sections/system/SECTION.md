@@ -99,7 +99,7 @@ The main package containing the CLI and core engine. Depends on `manifest-schema
 - **`src/env.ts`** — env var placeholder loading and substitution.
 - **`src/behavior.ts`** — behavior map/config loading and `{{behavior.<key>}}` placeholder substitution.
 - **`src/paths.ts`** — Path resolution for `.harness/` workspace layout.
-- **`src/provider-adapters/`** — Per-provider rendering: `claude.ts`, `codex.ts`, `copilot.ts`, plus shared logic for MCP, subagents, hooks, and renderers.
+- **`src/provider-adapters/`** — Per-provider rendering: `claude.ts`, `codex.ts`, `copilot.ts`, `cursor.ts`, `antigravity.ts`, plus shared logic for MCP, subagents, hooks, and renderers.
 - **`src/versioning/`** — `doctor.ts` (schema health checks), `migrate.ts` (schema migration), `registry.ts` (version registry).
 - **`src/engine/`** — Engine sub-modules: `entities.ts` (add/remove/pull), `state.ts` (manifest read), `utils.ts` (config loading/validation).
 
@@ -144,7 +144,7 @@ npx harness init --force      # overwrite existing workspace
 
 ### Providers
 
-Enable or disable provider artifact generation. Supported providers: `claude`, `codex`, `copilot`.
+Enable or disable provider artifact generation. Supported providers include `claude`, `codex`, `copilot`, `cursor`, and `antigravity`.
 
 ```bash
 npx harness provider enable claude
@@ -220,7 +220,7 @@ npx harness add settings <provider>           # scaffold .harness/src/settings/<
 npx harness remove settings <provider>
 ```
 
-Source: `.harness/src/settings/<provider>.json`. Provider id: `claude`, `codex`, or `copilot`.
+Source: `.harness/src/settings/<provider>.json`. Antigravity supports the workspace `personal_customization_dir` setting.
 
 #### Commands
 

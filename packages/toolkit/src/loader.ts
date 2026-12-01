@@ -9,10 +9,11 @@ import type {
   RegistryDefinition,
 } from "@madebywild/agent-harness-manifest";
 import { DEFAULT_REGISTRY_ID, providerIdSchema } from "@madebywild/agent-harness-manifest";
-import matter from "gray-matter";
 import { loadBehavior, type SubstitutionContext, substituteSourceText } from "./behavior.js";
 import { parseCanonicalCommandDocument } from "./commands.js";
+import { isSkillOverrideFile } from "./engine/utils.js";
 import { loadEnvVars } from "./env.js";
+import { parseFrontmatter } from "./frontmatter.js";
 import { canonicalHookHasErrors, parseCanonicalHookDocument, withHookId } from "./hooks.js";
 import type { HarnessPaths } from "./paths.js";
 import {
@@ -28,6 +29,7 @@ import {
   defaultSubagentOverridePath,
 } from "./paths.js";
 import { type ArtifactType, isNestable, providerEmitsArtifact } from "./provider-adapters/constants.js";
+import { claudeSubagentOptionKeys } from "./provider-adapters/subagents.js";
 import {
   collectManagedSourcePaths,
   collectSourceCandidates,
@@ -45,7 +47,14 @@ import type {
   LoadedSubagent,
   LoadResult,
 } from "./types.js";
-import { normalizeRelativePath, parseTomlAsRecord, sha256, stableStringify, toPosixRelative } from "./utils.js";
+import {
+  isTextFile,
+  normalizeRelativePath,
+  parseTomlAsRecord,
+  sha256,
+  stableStringify,
+  toPosixRelative,
+} from "./utils.js";
 
 export async function loadCanonicalState(paths: HarnessPaths, manifest: AgentsManifest): Promise<LoadResult> {
   const diagnostics: Diagnostic[] = [];
@@ -58,8 +67,9 @@ export async function loadCanonicalState(paths: HarnessPaths, manifest: AgentsMa
   diagnostics.push(...behavior.diagnostics);
   const subs: SubstitutionContext = { envVars, behaviorValues: behavior.values };
 
-  const candidates = await collectSourceCandidates(paths);
-  const registeredSourcePaths = new Set(collectManagedSourcePaths(manifest));
+  const candidates = new Set(await collectSourceCandidates(paths));
+  const managedSourcePaths = collectManagedSourcePaths(manifest, candidates);
+  const registeredSourcePaths = new Set(managedSourcePaths);
 
   for (const candidate of candidates) {
     if (!registeredSourcePaths.has(candidate)) {
@@ -147,6 +157,7 @@ export async function loadCanonicalState(paths: HarnessPaths, manifest: AgentsMa
 
   return {
     manifest,
+    managedSourcePaths,
     diagnostics,
     // Preserve manifest entity array order: that order is the prompt-section composition order.
     promptSections,
@@ -453,8 +464,19 @@ async function loadPromptSection(
 
   // Prompt-sections are opaque locally: strip frontmatter only to obtain the composable body.
   // name/description/tags are registry-side metadata and are not parsed or stored here.
-  const parsed = matter(substitutedText);
-  const body = parsed.content.trim();
+  let body: string;
+  try {
+    body = parseFrontmatter(substitutedText).content.trim();
+  } catch (error) {
+    diagnostics.push({
+      code: "PROMPT_SECTION_FRONTMATTER_INVALID",
+      severity: "error",
+      path: sourcePath,
+      entityId: entity.id,
+      message: error instanceof Error ? error.message : "Invalid YAML frontmatter",
+    });
+    return { diagnostics };
+  }
   if (!body) {
     diagnostics.push({
       code: "PROMPT_SECTION_EMPTY",
@@ -528,23 +550,24 @@ async function loadSkill(
   const filesInDir = await listFilesRecursively(sourceDir);
   const filesWithContent: LoadedSkill["filesWithContent"] = [];
 
+  const overridePaths = new Set(Object.values(entity.overrides ?? {}).map(normalizeRelativePath));
   for (const absolutePath of filesInDir) {
     const relativeFromRoot = toPosixRelative(absolutePath, paths.root);
+    const relativeInSkill = toPosixRelative(absolutePath, sourceDir);
+    if (isSkillOverrideFile(relativeInSkill) || overridePaths.has(relativeFromRoot)) continue;
 
-    if (/\.ya?ml$/u.test(relativeFromRoot) && /OVERRIDES\.[a-z]+\.yaml$/u.test(path.basename(relativeFromRoot))) {
-      continue;
-    }
-
-    const relativeInSkill = normalizeRelativePath(path.relative(sourceDir, absolutePath).replace(/\\/g, "/"));
-    const content = await fs.readFile(absolutePath, "utf8");
-    const { result: substitutedContent } = substituteSourceText(content, subs, diagnostics, relativeFromRoot, {
-      entityId: entity.id,
-    });
-
+    const bytes = await fs.readFile(absolutePath);
+    const text = isTextFile(bytes);
     filesWithContent.push({
       path: relativeInSkill,
-      sha256: sha256(content),
-      content: substitutedContent,
+      sha256: sha256(bytes),
+      mode: (await fs.stat(absolutePath)).mode & 0o777,
+      encoding: text ? undefined : "base64",
+      content: text
+        ? substituteSourceText(bytes.toString("utf8"), subs, diagnostics, relativeFromRoot, {
+            entityId: entity.id,
+          }).result
+        : bytes.toString("base64"),
     });
   }
 
@@ -705,9 +728,9 @@ async function loadSubagent(
     entityId: entity.id,
   });
 
-  let parsed: matter.GrayMatterFile<string>;
+  let parsed: ReturnType<typeof parseFrontmatter>;
   try {
-    parsed = matter(substitutedText);
+    parsed = parseFrontmatter(substitutedText);
   } catch (error) {
     diagnostics.push({
       code: "SUBAGENT_FRONTMATTER_INVALID",
@@ -1143,46 +1166,17 @@ function validateSubagentOverrideOptions(
   overridePath: string,
 ): Diagnostic[] {
   const options = override?.options;
-  if (!options || typeof options !== "object" || Array.isArray(options)) {
-    return [];
-  }
+  // Codex and Antigravity validate their options during rendering of enabled agents.
+  if (!options || override?.enabled === false || provider === "codex" || provider === "antigravity") return [];
 
-  const allowed = new Set<string>(
-    provider === "codex"
-      ? [
-          "model",
-          "reasoning",
-          "model_reasoning_effort",
-          "modelReasoningEffort",
-          "sandbox_mode",
-          "sandboxMode",
-          "tools",
-          "mcp_servers",
-          "mcpServers",
-          "skills",
-          "skills.config",
-          "skillsConfig",
-          "skills-config",
-          "nickname_candidates",
-          "nicknameCandidates",
-        ]
-      : provider === "claude"
-        ? [
-            "model",
-            "tools",
-            "disallowedTools",
-            "disallowed-tools",
-            "permissionMode",
-            "permission-mode",
-            "mcpServers",
-            "mcp-servers",
-            "maxTurns",
-            "max-turns",
-          ]
-        : provider === "copilot"
-          ? ["model", "tools", "handoffs", "agents", "mcpServers", "mcp-servers"]
-          : ["model", "readonly", "is_background"],
-  );
+  const allowed =
+    provider === "claude"
+      ? claudeSubagentOptionKeys
+      : new Set(
+          provider === "copilot"
+            ? ["model", "tools", "handoffs", "agents", "mcpServers", "mcp-servers"]
+            : ["model", "readonly", "is_background"],
+        );
 
   const unknown = Object.keys(options).filter((key) => !allowed.has(key));
   if (unknown.length === 0) {

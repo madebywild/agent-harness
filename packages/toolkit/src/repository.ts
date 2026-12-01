@@ -9,7 +9,7 @@ import {
   VersionError,
 } from "@madebywild/agent-harness-manifest";
 import { type SubstitutionContext, substituteSourceText } from "./behavior.js";
-import type { HarnessPaths } from "./paths.js";
+import { entityOverridePath, type HarnessPaths } from "./paths.js";
 import type {
   AgentsManifest,
   Diagnostic,
@@ -110,8 +110,7 @@ export function detectLegacyPromptEntity(parsed: unknown): Diagnostic | null {
       "The 'prompt' entity was removed in favor of composable 'prompt_section' entities. " +
       `Move '.harness/src/prompts/${id}.md' to '.harness/src/prompt-sections/${id}/SECTION.md', rename its ` +
       `override sidecars to '.harness/src/prompt-sections/${id}/OVERRIDES.<provider>.yaml', and change the ` +
-      "manifest entity 'type' to 'prompt_section' (composition order follows the entities array). " +
-      "No automatic migration is provided.",
+      "manifest entity 'type' to 'prompt_section'. Update sourcePath and overrides to the new paths, then run 'harness migrate'.",
     path: ".harness/manifest.json",
     entityId: id,
   };
@@ -418,16 +417,14 @@ export async function collectSourceCandidates(paths: HarnessPaths): Promise<stri
   return candidates.sort((left, right) => left.localeCompare(right));
 }
 
-export function collectManagedSourcePaths(manifest: AgentsManifest): string[] {
+export function collectManagedSourcePaths(manifest: AgentsManifest, candidates: ReadonlySet<string>): string[] {
   const paths = new Set<string>();
   for (const entity of manifest.entities) {
     paths.add(normalizeRelativePath(entity.sourcePath));
-    if (entity.overrides) {
-      for (const provider of providerIdSchema.options) {
-        const overridePath = entity.overrides[provider];
-        if (overridePath) {
-          paths.add(normalizeRelativePath(overridePath));
-        }
+    for (const provider of providerIdSchema.options) {
+      const overridePath = entityOverridePath(entity, provider);
+      if (overridePath && (entity.overrides?.[provider] || candidates.has(overridePath))) {
+        paths.add(normalizeRelativePath(overridePath));
       }
     }
   }

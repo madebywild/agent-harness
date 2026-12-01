@@ -41,30 +41,24 @@ test("launchDelegatedInit uses the selected provider CLI with the shared bootstr
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.command, "codex");
   assert.equal(calls[0]?.cwd, "/tmp/project");
-  assert.deepEqual(calls[0]?.args, ["exec", "--full-auto", buildDelegatedInitTask()]);
+  assert.deepEqual(calls[0]?.args, ["exec", "--sandbox", "workspace-write", buildDelegatedInitTask()]);
 });
 
-test("launchDelegatedInit supports cursor provider invocation", async () => {
-  const calls: Array<{ command: string; args: readonly string[] }> = [];
-
-  await launchDelegatedInit(
-    {
-      cwd: "/tmp/project",
-      env: {},
-      provider: "cursor",
-    },
-    (command, args) => {
-      calls.push({ command, args });
+for (const [provider, binary] of [
+  ["cursor", "cursor-agent"],
+  ["antigravity", "agy"],
+] as const) {
+  test("launchDelegatedInit launches " + provider + " in the project directory", async () => {
+    await launchDelegatedInit({ cwd: "/tmp/project", env: {}, provider }, (command, args, options) => {
+      assert.equal(command, binary);
+      assert.deepEqual(args, ["-p", buildDelegatedInitTask()]);
+      assert.equal(options.cwd, "/tmp/project");
       const child = new FakeChildProcess();
       queueMicrotask(() => child.emitExit(0));
       return child;
-    },
-  );
-
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0]?.command, "cursor-agent");
-  assert.deepEqual(calls[0]?.args, ["-p", buildDelegatedInitTask()]);
-});
+    });
+  });
+}
 
 test("handleInit auto-applies the delegate preset and launches the selected provider", async () => {
   const cwd = await mkTmpRepo();
@@ -73,7 +67,7 @@ test("handleInit auto-applies the delegate preset and launches the selected prov
   const output = await handleInit(
     {
       force: false,
-      delegate: "claude",
+      delegate: "antigravity",
       json: false,
     },
     {
@@ -87,25 +81,27 @@ test("handleInit auto-applies the delegate preset and launches the selected prov
     },
     {
       launchDelegate: async ({ provider }) => {
+        const manifest = JSON.parse(await fs.readFile(path.join(cwd, ".harness/manifest.json"), "utf8"));
+        assert.ok(manifest.providers.enabled.includes(provider));
         launchedProvider = provider;
       },
     },
   );
 
   assert.equal(output.data.preset, "delegate");
-  assert.equal(output.data.delegateProvider, "claude");
+  assert.equal(output.data.delegateProvider, "antigravity");
   assert.equal(
     output.data.message,
-    "Initialized .harness workspace and applied preset 'delegate'. Attempting delegated prompt authoring with 'claude'.",
+    "Initialized .harness workspace and applied preset 'delegate'. Attempting delegated prompt authoring with 'antigravity'.",
   );
   assert.ok(output.runtime);
   await output.runtime?.blockUntilExit;
-  assert.equal(launchedProvider, "claude");
+  assert.equal(launchedProvider, "antigravity");
 
   const manifest = JSON.parse(await fs.readFile(path.join(cwd, ".harness/manifest.json"), "utf8")) as {
     providers: { enabled: string[] };
   };
-  assert.deepEqual(manifest.providers.enabled, ["claude", "codex", "copilot"]);
+  assert.deepEqual(manifest.providers.enabled, ["antigravity", "claude", "codex", "copilot"]);
 });
 
 test("handleInit rejects delegated init in json mode", async () => {
@@ -214,6 +210,6 @@ test("handleInit --u-haul returns non-zero when apply reports errors", async () 
 
   assert.equal(output.ok, false);
   assert.equal(output.exitCode, 1);
-  assert.match(output.data.message, /apply reported errors/u);
+  assert.match(output.data.message, /Import preflight failed/u);
   assert.ok(output.diagnostics.some((diagnostic) => diagnostic.code === "INIT_U_HAUL_APPLY_FAILED"));
 });

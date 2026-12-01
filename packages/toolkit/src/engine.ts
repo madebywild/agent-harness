@@ -3,6 +3,7 @@ import path from "node:path";
 import type { ProviderId } from "@madebywild/agent-harness-manifest";
 import { DEFAULT_REGISTRY_ID, LATEST_VERSION_BY_KIND } from "@madebywild/agent-harness-manifest";
 import chokidar from "chokidar";
+import lockfile from "proper-lockfile";
 import type { LoadedBehavior } from "./behavior.js";
 import { type BehaviorSetResult, setBehaviorValue, showBehavior } from "./engine/behavior.js";
 import {
@@ -28,6 +29,7 @@ import {
 } from "./engine/utils.js";
 import { loadCanonicalState } from "./loader.js";
 import { defaultSkillImportMetadataPath, defaultSkillSourcePath, resolveHarnessPaths } from "./paths.js";
+import { clearPendingOutputs, recordPendingOutput } from "./pending-outputs.js";
 import { buildPlan } from "./planner.js";
 import {
   listBuiltinPresets,
@@ -42,7 +44,6 @@ import {
   loadLock,
   loadManagedIndex,
   loadManifest,
-  removeIfExists,
   writeLock,
   writeManagedIndex,
   writeManifest,
@@ -70,14 +71,16 @@ import type {
   ValidationResult,
 } from "./types.js";
 import {
-  ensureParentDir,
   exists,
   normalizeRelativePath,
   nowIso,
+  readOutput,
   readTextIfExists,
   sha256,
   stableStringify,
   uniqSorted,
+  workspacePathStat,
+  writeFileAtomic,
 } from "./utils.js";
 import { buildVersionPreflightDiagnostics, hasVersionBlockers, runDoctor } from "./versioning/doctor.js";
 import { runMigration } from "./versioning/migrate.js";
@@ -429,39 +432,24 @@ export class HarnessEngine {
       };
     }
 
-    if (existingSkill && replace) {
-      await removeEntity(this.cwd, "skill", requestedId, true);
-    }
-
-    await addSkillEntity(this.cwd, requestedId, {
+    const metadataPath = defaultSkillImportMetadataPath(requestedId);
+    const importMetadata = stableStringify({
+      version: 1,
+      importedAt: nowIso(),
+      id: requestedId,
+      source,
+      resolvedSource: prepared.resolvedSource,
+      upstreamSkill,
+      skillsCliVersion: SKILLS_CLI_VERSION,
+      audit: prepared.audit,
       files: prepared.files.map((file) => ({
         path: file.path,
-        content: file.content,
-        encoding: file.encoding,
+        sha256: file.sha256,
+        sizeBytes: file.sizeBytes,
       })),
     });
-
-    const metadataPath = defaultSkillImportMetadataPath(requestedId);
-    const metadataAbs = path.join(this.cwd, metadataPath);
-    await ensureParentDir(metadataAbs);
-    await fs.writeFile(
-      metadataAbs,
-      stableStringify({
-        version: 1,
-        importedAt: nowIso(),
-        id: requestedId,
-        source,
-        resolvedSource: prepared.resolvedSource,
-        upstreamSkill,
-        skillsCliVersion: SKILLS_CLI_VERSION,
-        audit: prepared.audit,
-        files: prepared.files.map((file) => ({
-          path: file.path,
-          sha256: file.sha256,
-          sizeBytes: file.sizeBytes,
-        })),
-      }),
-      "utf8",
+    await this.withOutputLock(() =>
+      addSkillEntity(this.cwd, requestedId, { files: prepared.files, replace, importMetadata }),
     );
 
     return {
@@ -488,7 +476,7 @@ export class HarnessEngine {
     force?: boolean;
   }): Promise<RegistryPullResult> {
     await this.assertWorkspaceVersionCurrent();
-    return pullRegistryEntities(this.cwd, options);
+    return this.withOutputLock(() => pullRegistryEntities(this.cwd, options));
   }
 
   async remove(entityTypeArg: CliEntityType, id: string, deleteSource: boolean): Promise<RemoveResult> {
@@ -524,6 +512,25 @@ export class HarnessEngine {
   }
 
   async apply(): Promise<ApplyResult> {
+    return this.withOutputLock(() => this.applyOutputs());
+  }
+
+  private async withOutputLock<T>(run: () => Promise<T>): Promise<T> {
+    const paths = resolveHarnessPaths(this.cwd);
+    // Keep the normal missing-workspace diagnostic, with no side effects.
+    if (!(await workspacePathStat(paths.root, ".harness"))) return run();
+    const release = await lockfile.lock(paths.agentsDir, {
+      lockfilePath: path.join(paths.agentsDir, ".output.lock"),
+      retries: { retries: 48, minTimeout: 250, maxTimeout: 250 },
+    });
+    try {
+      return await run();
+    } finally {
+      await release();
+    }
+  }
+
+  private async applyOutputs(): Promise<ApplyResult> {
     const planResult = await this.planInternal();
     const diagnostics = planResult.diagnostics;
 
@@ -548,13 +555,32 @@ export class HarnessEngine {
           continue;
         }
 
-        await ensureParentDir(absolutePath);
-        await fs.writeFile(absolutePath, artifact.content, "utf8");
+        const prior = await workspacePathStat(paths.root, operation.path);
+        await writeFileAtomic(absolutePath, artifact.content, operation.type === "create", async (temp) => {
+          const priorMode = prior && prior.mode & 0o777;
+          const mode =
+            priorMode === undefined
+              ? (artifact.mode ?? 0o666 & ~process.umask())
+              : artifact.mode === undefined
+                ? priorMode
+                : (priorMode & 0o666) | (artifact.mode & 0o111);
+          await fs.chmod(temp, mode);
+          await recordPendingOutput(paths, operation.path, artifact.content, temp);
+          if (operation.type === "update") {
+            const current = await readOutput(paths.root, operation.path);
+            if (!current || sha256(current) !== operation.expectedSha256) {
+              throw new Error(`Output changed during apply: ${operation.path}`);
+            }
+          }
+        });
         writtenArtifacts.push(operation.path);
       }
 
       if (operation.type === "delete") {
-        await removeIfExists(absolutePath);
+        const current = await readOutput(paths.root, operation.path);
+        if (current && sha256(current) !== operation.expectedSha256)
+          throw new Error("Stale output changed during apply: " + operation.path);
+        if (current) await fs.unlink(absolutePath);
         prunedArtifacts.push(operation.path);
       }
     }
@@ -571,6 +597,7 @@ export class HarnessEngine {
       await writeManagedIndex(paths, planResult.nextManagedIndex);
     }
 
+    await clearPendingOutputs(paths);
     return {
       operations: planResult.operations,
       diagnostics,
@@ -662,10 +689,8 @@ export class HarnessEngine {
   }
 
   async migrate(options?: { to?: "latest"; dryRun?: boolean; json?: boolean }): Promise<MigrationResult> {
-    return runMigration(resolveHarnessPaths(this.cwd), {
-      to: options?.to,
-      dryRun: options?.dryRun,
-    });
+    const migrate = () => runMigration(resolveHarnessPaths(this.cwd), options);
+    return options?.dryRun ? migrate() : this.withOutputLock(migrate);
   }
 
   private async planInternal(): Promise<InternalPlanResult> {
@@ -720,7 +745,6 @@ export class HarnessEngine {
         ...loaded,
         diagnostics: [...diagnostics, ...loaded.diagnostics],
       },
-      managedIndexResult.managedIndex,
       lockResult.lock,
     );
 

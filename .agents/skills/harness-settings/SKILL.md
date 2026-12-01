@@ -21,7 +21,7 @@ The `settings` entity lets you commit provider-specific configuration into `.har
 
 Per-provider override sidecars (`.overrides.<provider>.yaml`) are not applicable to settings entities — the file is already provider-specific.
 
-**Important:** The `hooks` key in `.claude/settings.json` is managed by the `hook` entity. Do not set `hooks` inside `claude.json` — it will be merged in from your hook sources at apply time. Similarly, for Codex, `mcp_servers`, `agents`, and `notify` entries are merged in from their respective entity types; set only the keys your settings entity owns.
+**Important:** The `hooks` key in `.claude/settings.json` is managed by the `hook` entity. Do not set `hooks` inside `claude.json` — it will be merged in from your hook sources at apply time. Codex merges generated MCP servers and lifecycle hooks with project settings. Conflicting definitions block apply. Subagents are separate files.
 
 ---
 
@@ -179,7 +179,7 @@ This is a typical project-level `claude.json` for a team repo:
 
 ## OpenAI Codex CLI (`codex.json`)
 
-Written to `.codex/config.toml` and merged with MCP server entries, agent definitions, and hook `notify` commands from their respective entities. Only set the keys your settings entity owns — do not duplicate `mcp_servers`, `agents.<name>`, or `notify`.
+Written to `.codex/config.toml` and merged with MCP server entries and lifecycle hooks from their respective entities. Only set the keys your settings entity owns — do not duplicate `mcp_servers`, `agents.<name>`, or `notify`.
 
 ### Common fields
 

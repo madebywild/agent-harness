@@ -53,7 +53,7 @@ npx harness apply
 
 `session_start`, `session_end`, `prompt_submit`, `pre_tool_use`, `permission_request`, `post_tool_use`, `post_tool_failure`, `notification`, `subagent_start`, `subagent_stop`, `stop`, `stop_failure`, `teammate_idle`, `task_completed`, `instructions_loaded`, `config_change`, `worktree_create`, `worktree_remove`, `pre_compact`, `post_compact`, `elicitation`, `elicitation_result`, `error`, `turn_complete`, `setup`, `user_prompt_expansion`, `permission_denied`, `post_tool_batch`, `cwd_changed`, `file_changed`, `task_created`
 
-> The Claude-aligned events `setup`, `user_prompt_expansion`, `permission_denied`, `post_tool_batch`, `cwd_changed`, `file_changed`, and `task_created` currently project only to Claude. On Codex, Copilot, and Cursor they are unsupported and behave per the chosen `mode`: `strict` raises `HOOK_EVENT_UNSUPPORTED`, `best_effort` silently skips them.
+> The Claude-aligned events `setup`, `user_prompt_expansion`, `permission_denied`, `post_tool_batch`, `cwd_changed`, `file_changed`, `directory_added`, `pre_skill_shell_command`, `message_display`, `pre_model_switch`, `post_model_switch`, and `task_created` currently project only to Claude. On Codex, Copilot, and Cursor they are unsupported and behave per the chosen `mode`: `strict` raises `HOOK_EVENT_UNSUPPORTED`, `best_effort` skips them and reports a warning.
 
 > Only the `command` and `notify` handler types are supported. Provider-specific HTTP and prompt-driven hook handlers (documented for Claude) are not yet modelled in the canonical schema and require validation-backed schema work before they can be added.
 
@@ -75,11 +75,13 @@ Supported fields:
 - `env` (string map)
 - `timeoutSec`
 - `timeout`
-- `statusMessage` (Codex lifecycle hooks only)
+- `statusMessage` (Claude and Codex command hooks)
 
 At least one command field is required.
 
-### `notify`
+### Stored `notify` handlers
+
+Project adapters diagnose these handlers during planning.
 
 Supported fields:
 
@@ -94,9 +96,10 @@ Supported fields:
 | --- | --- | --- |
 | Claude | most lifecycle events (mapped to Claude names) | `command` |
 | Copilot | `session_start`, `session_end`, `prompt_submit`, `pre_tool_use`, `post_tool_use`, `stop`, `subagent_stop`, `error` | `command` |
-| Codex | `session_start`, `prompt_submit`, `pre_tool_use`, `permission_request`, `post_tool_use`, `subagent_start`, `subagent_stop`, `pre_compact`, `post_compact`, `stop`, plus legacy `turn_complete` notification | `command` for lifecycle hooks; `notify` and `command` for `turn_complete` |
+| Codex | Session, prompt, tool, subagent, compaction, interrupt, model request and stop events | `command` |
+| Antigravity | Session start, tool use, invocation and stop | `command` |
 
-## Codex lifecycle hooks and notifications
+## Codex lifecycle hooks
 
 Codex lifecycle hooks render inline in `.codex/config.toml` under `[hooks]` and enable the canonical feature flag:
 
@@ -114,14 +117,9 @@ timeout = 30
 statusMessage = "Checking Bash command"
 ```
 
-Codex matcher support covers `session_start`, `pre_tool_use`, `permission_request`, `post_tool_use`, `subagent_start`, `subagent_stop`, `pre_compact`, and `post_compact` (only `prompt_submit` and `stop` ignore matchers). `cwd` and `env` are not supported for Codex lifecycle command hooks.
+Codex matcher support covers `session_start`, `pre_tool_use`, `permission_request`, `post_tool_use`, `subagent_start`, `subagent_stop`, `pre_compact`, `post_compact`, and `session_end`. Codex cannot project `cwd` or `env` on lifecycle handlers. It supports a distinct Windows command alongside a common Unix command. `SessionEnd` and `Interrupt` timeouts are limited to three seconds.
 
-For legacy Codex notifications, `turn_complete` handlers still render to top-level `notify = [...]`. Both `notify` and `command` handler types are converted into a TOML notify command array:
-
-- `notify` handlers: the `command` field is used directly (arrays pass through; strings are wrapped as `["sh", "-lc", "<command>"]`).
-- `command` handlers: the first available command field (`command`, `bash`, `linux`, `osx`, `powershell`, `windows`) is selected and wrapped the same way.
-
-Only one notify command is allowed across all enabled hooks. If multiple hooks define different notify commands, apply fails with `HOOK_NOTIFY_CONFLICT`.
+Project `turn_complete` handlers produce a diagnostic. Use a `stop` command with the native Stop input contract when appropriate.
 
 ## Copy/paste recipes
 
@@ -278,60 +276,9 @@ timeout = 30
 statusMessage = "Checking Bash command"
 ```
 
-### 5) Codex turn-complete notification
+### Antigravity hooks
 
-Canonical source:
-
-```json
-{
-  "mode": "strict",
-  "events": {
-    "turn_complete": [
-      {
-        "type": "notify",
-        "command": ["python3", "scripts/on_turn_complete.py"]
-      }
-    ]
-  }
-}
-```
-
-Expected Codex output fragment in `.codex/config.toml`:
-
-```toml
-notify = ["python3", "scripts/on_turn_complete.py"]
-```
-
-### 6) One file for all providers (`best_effort`)
-
-Canonical source:
-
-```json
-{
-  "mode": "best_effort",
-  "events": {
-    "pre_tool_use": [
-      {
-        "type": "command",
-        "bash": "node scripts/pre_tool.js",
-        "powershell": "node scripts/pre_tool.js"
-      }
-    ],
-    "turn_complete": [
-      {
-        "type": "notify",
-        "command": ["python3", "scripts/on_turn_complete.py"]
-      }
-    ]
-  }
-}
-```
-
-Behavior:
-
-- Claude/Copilot/Codex use `pre_tool_use`.
-- Codex also uses `turn_complete`.
-- Unsupported parts are skipped instead of failing.
+Use `session_start`, `pre_tool_use`, `post_tool_use`, `pre_invocation`, `post_invocation` and `stop`. The provider renders named groups in `.agents/hooks.json`.
 
 ## Target path overrides
 

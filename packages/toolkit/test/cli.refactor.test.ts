@@ -195,7 +195,7 @@ test("runCliArgv init --u-haul --json returns u-haul summary payload", async () 
   assert.ok(payload.data.uHaul);
   assert.equal(payload.data.uHaul?.detected["prompt-section"], 1);
   assert.equal(payload.data.uHaul?.imported["prompt-section"], 1);
-  assert.deepEqual(payload.data.uHaul?.precedence, ["claude", "codex", "copilot"]);
+  assert.deepEqual(payload.data.uHaul?.precedence, ["claude", "codex", "copilot", "antigravity"]);
   assert.equal(typeof payload.data.uHaul?.apply.operations, "number");
 });
 
@@ -231,7 +231,7 @@ test("runCliArgv init --u-haul-precedence controls precedence mapping", async ()
   const payload = JSON.parse(capture.stdout[0]) as {
     data: { uHaul?: { precedence: string[] } };
   };
-  assert.deepEqual(payload.data.uHaul?.precedence, ["codex", "claude", "copilot"]);
+  assert.deepEqual(payload.data.uHaul?.precedence, ["codex", "claude", "copilot", "antigravity"]);
 
   const prompt = await fs.readFile(path.join(cwd, ".harness/src/prompt-sections/system/SECTION.md"), "utf8");
   assert.equal(prompt.trim(), "Codex prompt");

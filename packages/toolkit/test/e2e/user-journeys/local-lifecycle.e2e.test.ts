@@ -307,13 +307,13 @@ describe("local lifecycle journey", { timeout: 120_000 }, () => {
 
     // --- Codex outputs ---
     assert.ok(await fileExists(path.join(workspace, "AGENTS.md")), "codex prompt");
-    assert.ok(await fileExists(path.join(workspace, ".codex/skills/reviewer/SKILL.md")), "codex reviewer skill");
+    assert.ok(await fileExists(path.join(workspace, ".agents/skills/reviewer/SKILL.md")), "codex reviewer skill");
     assert.ok(
-      await fileExists(path.join(workspace, ".codex/skills/security-audit/SKILL.md")),
+      await fileExists(path.join(workspace, ".agents/skills/security-audit/SKILL.md")),
       "codex security-audit skill",
     );
     assert.ok(
-      await fileExists(path.join(workspace, ".codex/skills/security-audit/owasp-checklist.md")),
+      await fileExists(path.join(workspace, ".agents/skills/security-audit/owasp-checklist.md")),
       "codex owasp-checklist",
     );
     assert.ok(await fileExists(path.join(workspace, ".codex/config.toml")), "codex config.toml");
@@ -322,11 +322,11 @@ describe("local lifecycle journey", { timeout: 120_000 }, () => {
     const codexToml = await readWorkspaceText(workspace, ".codex/config.toml");
     assert.match(codexToml, /\[mcp_servers\.playwright\]/u, "codex has playwright MCP");
     assert.match(codexToml, /\[mcp_servers\.sentry\]/u, "codex has sentry MCP");
-    assert.match(codexToml, /\[agents\.researcher\]/u, "codex has researcher agent");
+    assert.match(await readWorkspaceText(workspace, ".codex/agents/researcher.toml"), /developer_instructions/u);
     assert.match(codexToml, /hooks = true/u, "codex lifecycle hooks enabled");
     assert.doesNotMatch(codexToml, /codex_hooks/u, "codex avoids deprecated hook feature alias");
     assert.match(codexToml, /\[\[hooks\.PreToolUse\]\]/u, "codex has PreToolUse lifecycle hook");
-    assert.match(codexToml, /notify/u, "codex has notify from hook");
+    assert.doesNotMatch(codexToml, /notify/u);
 
     // --- Claude outputs ---
     assert.ok(await fileExists(path.join(workspace, "CLAUDE.md")), "claude prompt");
@@ -463,7 +463,7 @@ describe("local lifecycle journey", { timeout: 120_000 }, () => {
 
     // Security-audit skill outputs should be gone
     assert.ok(
-      !(await fileExists(path.join(workspace, ".codex/skills/security-audit/SKILL.md"))),
+      !(await fileExists(path.join(workspace, ".agents/skills/security-audit/SKILL.md"))),
       "codex security-audit skill pruned",
     );
     assert.ok(
@@ -472,7 +472,7 @@ describe("local lifecycle journey", { timeout: 120_000 }, () => {
     );
 
     // Remaining outputs should still exist
-    assert.ok(await fileExists(path.join(workspace, ".codex/skills/reviewer/SKILL.md")));
+    assert.ok(await fileExists(path.join(workspace, ".agents/skills/reviewer/SKILL.md")));
     assert.ok(await fileExists(path.join(workspace, ".claude/skills/reviewer/SKILL.md")));
   });
 
@@ -539,7 +539,7 @@ describe("local lifecycle journey", { timeout: 120_000 }, () => {
     // Clean it up to test validate on a truly healthy workspace.
     await fs.rm(path.join(workspace, ".harness/src/hooks/notify-slack.json"), { force: true });
     // Also remove associated override files
-    for (const provider of ["claude", "codex", "copilot", "cursor"]) {
+    for (const provider of ["claude", "codex", "copilot", "cursor", "antigravity"]) {
       await fs.rm(path.join(workspace, `.harness/src/hooks/notify-slack.overrides.${provider}.yaml`), { force: true });
     }
 
@@ -611,12 +611,17 @@ describe("local lifecycle journey", { timeout: 120_000 }, () => {
     const apply = JSON.parse(result.stdout) as ApplyJsonOutput;
     assert.equal(apply.ok, true);
 
-    // Claude settings should now have both PreToolUse and PostToolUse
+    // Claude can represent the portable pre-tool command. The post-tool command requires OS-specific dispatch.
     const claudeSettings = await readWorkspaceJson<{
       hooks?: Record<string, unknown[]>;
     }>(workspace, ".claude/settings.json");
     assert.ok(claudeSettings.hooks?.PreToolUse, "claude should have PreToolUse");
-    assert.ok(claudeSettings.hooks?.PostToolUse, "claude should have PostToolUse");
+    assert.equal(claudeSettings.hooks?.PostToolUse, undefined);
+    assert.ok(
+      apply.data.result.diagnostics.some(
+        (d) => d.code === "HOOK_PROJECTION_SKIPPED" && /platform-specific/u.test(d.message),
+      ),
+    );
 
     // Copilot hook should have postToolUse but NOT preToolUse (matcher not supported, skipped in best_effort)
     const copilotHooks = await readWorkspaceJson<{
@@ -638,7 +643,7 @@ describe("local lifecycle journey", { timeout: 120_000 }, () => {
     // Codex override: different model
     await fs.writeFile(
       path.join(workspace, ".harness/src/subagents/researcher.overrides.codex.yaml"),
-      "version: 1\noptions:\n  model: o3\n  tools:\n    - shell\n",
+      "version: 1\noptions:\n  model: o3\n  model_reasoning_effort: high\n",
       "utf8",
     );
 
@@ -659,7 +664,7 @@ describe("local lifecycle journey", { timeout: 120_000 }, () => {
     assert.match(claudeSubagent, /tools: \["bash","web_search"\]/u);
 
     // Verify Codex config
-    const codexToml = await readWorkspaceText(workspace, ".codex/config.toml");
+    const codexToml = await readWorkspaceText(workspace, ".codex/agents/researcher.toml");
     assert.match(codexToml, /model = "o3"/u);
 
     // Verify Copilot subagent

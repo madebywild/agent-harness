@@ -271,7 +271,7 @@ test("registry pull blocks local drift unless --force", async () => {
   assert.match(refreshed, /Version 2/u);
 });
 
-test("registry pull does not conflict when imported skill includes OVERRIDES sidecars", async () => {
+test("registry pull respects default and relocated skill overrides", async () => {
   const cwd = await mkTmpRepo();
   const registryRepo = await mkTmpGitRegistry({
     files: {
@@ -289,6 +289,12 @@ test("registry pull does not conflict when imported skill includes OVERRIDES sid
   await fs.writeFile(path.join(registryRepo, "skills/misc/reviewer/SKILL.md"), "# reviewer\n\nVersion 2\n", "utf8");
   await gitCommit(registryRepo, "update skill");
 
+  const sidecar = path.join(cwd, ".harness/src/skills/reviewer/OVERRIDES.codex.yaml");
+  const local = "version: 1\nenabled: false\n";
+  await fs.writeFile(sidecar, local);
+  await fs.chmod(sidecar, 0o600);
+  const localSource = path.join(cwd, ".harness/src/skills/reviewer/SKILL.md");
+  await fs.chmod(localSource, 0o600);
   const result = await engine.pullRegistry({
     entityType: "skill",
     id: "reviewer",
@@ -297,6 +303,44 @@ test("registry pull does not conflict when imported skill includes OVERRIDES sid
 
   const refreshed = await fs.readFile(path.join(cwd, ".harness/src/skills/reviewer/SKILL.md"), "utf8");
   assert.match(refreshed, /Version 2/u);
+  assert.equal(await fs.readFile(sidecar, "utf8"), local);
+  assert.equal((await fs.stat(localSource)).mode & 0o777, 0o600);
+  await engine.pullRegistry({ entityType: "skill", id: "reviewer", force: true });
+  assert.equal(await fs.readFile(sidecar, "utf8"), "version: 1\n");
+  assert.equal((await fs.stat(sidecar)).mode & 0o777, 0o600);
+
+  const neighbor = path.join(cwd, ".harness/src/skills/neighbor");
+  await engine.addSkill("neighbor");
+  const manifestFile = path.join(cwd, ".harness/manifest.json");
+  const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8"));
+  const reviewer = manifest.entities.find((e: { id: string }) => e.id === "reviewer");
+  reviewer.overrides.codex = ".harness/overrides/reviewer-codex.yaml";
+  await fs.writeFile(manifestFile, JSON.stringify(manifest));
+  const relocated = path.join(cwd, reviewer.overrides.codex);
+  await fs.mkdir(path.dirname(relocated), { recursive: true });
+  await fs.rename(sidecar, relocated);
+  await fs.writeFile(relocated, local);
+  for (const force of [false, true]) {
+    const pulled = await engine.pullRegistry({ entityType: "skill", id: "reviewer", force });
+    assert.deepEqual(pulled.updatedEntities, [{ type: "skill", id: "reviewer" }]);
+    assert.equal(await fs.readFile(relocated, "utf8"), local);
+    assert.equal((await fs.stat(relocated)).mode & 0o777, 0o600);
+    await assert.rejects(fs.stat(sidecar), { code: "ENOENT" });
+    const afterPull = JSON.parse(await fs.readFile(manifestFile, "utf8"));
+    assert.equal(
+      afterPull.entities.find((e: { id: string }) => e.id === "reviewer").overrides.codex,
+      reviewer.overrides.codex,
+    );
+  }
+
+  reviewer.sourcePath = ".harness/src/skills/neighbor/SKILL.md";
+  await fs.writeFile(manifestFile, JSON.stringify(manifest));
+  const before = await fs.readFile(path.join(neighbor, "SKILL.md"));
+  await assert.rejects(
+    engine.pullRegistry({ entityType: "skill", id: "reviewer", force: true }),
+    /SKILL_SOURCE_INVALID/u,
+  );
+  assert.deepEqual(await fs.readFile(path.join(neighbor, "SKILL.md")), before);
 });
 
 test("registry validation accepts preset packages and registry presets can be listed and applied", async () => {

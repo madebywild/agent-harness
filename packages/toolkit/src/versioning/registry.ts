@@ -1,4 +1,4 @@
-import type { DocumentKind } from "@madebywild/agent-harness-manifest";
+import { type DocumentKind, manifestLockV1Schema } from "@madebywild/agent-harness-manifest";
 
 export interface MigrationStep {
   kind: DocumentKind;
@@ -101,4 +101,29 @@ export async function runMigrationChain(
   };
 }
 
-export const defaultMigrationRegistry = createMigrationRegistry([]);
+export const defaultMigrationRegistry = createMigrationRegistry([
+  {
+    kind: "lock",
+    fromVersion: 0,
+    toVersion: 1,
+    migrate(input) {
+      return { ...(input as object), version: 1 };
+    },
+  },
+  {
+    kind: "lock",
+    fromVersion: 1,
+    toVersion: 2,
+    migrate(input) {
+      const lock = manifestLockV1Schema.parse(input);
+      return {
+        ...lock,
+        version: 2,
+        entities: lock.entities.map((entity) =>
+          entity.type === "prompt" ? { ...entity, type: "prompt_section" } : entity,
+        ),
+        outputs: lock.outputs.map(({ provider, ...output }) => ({ ...output, providers: [provider] })),
+      };
+    },
+  },
+]);

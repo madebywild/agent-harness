@@ -1,9 +1,7 @@
-import { stableHookCommandArray } from "../hooks.js";
 import type {
   CanonicalHook,
   CanonicalHookCommandHandler,
   CanonicalHookEvent,
-  CanonicalHookHandler,
   ProviderId,
   ProviderOverride,
 } from "../types.js";
@@ -40,6 +38,32 @@ export function resolveHookTargetPath(
 
 export function renderClaudeHookSettings(hooks: ReadonlyArray<CanonicalHook>): string {
   return stableStringify({ hooks: renderGroupedHookEvents(hooks, "claude", renderClaudeCommand) });
+}
+
+export function renderAntigravityHooks(hooks: CanonicalHook[]) {
+  return stableStringify(
+    Object.fromEntries(
+      hooks.map((hook) => {
+        const events = renderGroupedHookEvents([hook], "antigravity", (entity, handler) => {
+          if (handler.cwd || handler.env || handler.statusMessage) {
+            handleUnsupported(entity, "antigravity", "cwd/env/statusMessage on command handler");
+            return undefined;
+          }
+          const command = portableCommand(entity, handler, "antigravity");
+          return command ? { type: "command", command, timeout: handler.timeoutSec ?? handler.timeout } : undefined;
+        });
+        return [
+          hook.id,
+          Object.fromEntries(
+            Object.entries(events).map(([event, groups]) => [
+              event,
+              event === "PreToolUse" || event === "PostToolUse" ? groups : groups.flatMap((group) => group.hooks),
+            ]),
+          ),
+        ];
+      }),
+    ),
+  );
 }
 
 export function renderCopilotHookConfig(hooks: ReadonlyArray<CanonicalHook>): string {
@@ -128,9 +152,12 @@ export function renderCursorHookConfig(hooks: ReadonlyArray<CanonicalHook>): str
 
 function renderGroupedHookEvents(
   hooks: ReadonlyArray<CanonicalHook>,
-  provider: "claude" | "codex",
-  renderCommand: (hook: CanonicalHook, handler: CanonicalHookCommandHandler) => Record<string, unknown> | undefined,
-  ignoredEvents = new Set<CanonicalHookEvent>(),
+  provider: "claude" | "codex" | "antigravity",
+  renderCommand: (
+    hook: CanonicalHook,
+    handler: CanonicalHookCommandHandler,
+    event: CanonicalHookEvent,
+  ) => Record<string, unknown> | undefined,
 ): Record<string, Array<{ matcher?: string; hooks: Array<Record<string, unknown>> }>> {
   const events: Record<string, Array<{ matcher?: string; hooks: Array<Record<string, unknown>> }>> = {};
 
@@ -138,10 +165,6 @@ function renderGroupedHookEvents(
     for (const [eventName, handlers] of Object.entries(hook.events) as Array<
       [CanonicalHookEvent, CanonicalHook["events"][CanonicalHookEvent]]
     >) {
-      if (ignoredEvents.has(eventName)) {
-        continue;
-      }
-
       const eventCapability = getHookEventCapability(provider, eventName);
       if (!eventCapability) {
         handleUnsupported(hook, provider, `event '${eventName}'`);
@@ -152,7 +175,7 @@ function renderGroupedHookEvents(
         continue;
       }
 
-      const groups = new Map<string, Array<Record<string, unknown>>>();
+      const groups = new Map<string | undefined, Array<Record<string, unknown>>>();
 
       for (const handler of handlers) {
         if (handler.type !== "command") {
@@ -165,12 +188,12 @@ function renderGroupedHookEvents(
           continue;
         }
 
-        const rendered = renderCommand(hook, handler);
+        const rendered = renderCommand(hook, handler, eventName);
         if (!rendered) {
           continue;
         }
 
-        const groupKey = eventCapability.matcher ? handler.matcher?.trim() || "__all__" : "__all__";
+        const groupKey = handler.matcher?.trim() || undefined;
         const entry = groups.get(groupKey) ?? [];
         entry.push(rendered);
         groups.set(groupKey, entry);
@@ -180,13 +203,9 @@ function renderGroupedHookEvents(
         continue;
       }
 
-      const groupEntries = [...groups.entries()]
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([matcher, groupedHooks]) =>
-          matcher === "__all__"
-            ? ({ hooks: groupedHooks } as { matcher?: string; hooks: Array<Record<string, unknown>> })
-            : ({ matcher, hooks: groupedHooks } as { matcher?: string; hooks: Array<Record<string, unknown>> }),
-        );
+      const groupEntries = [...groups].map(([matcher, hooks]) =>
+        matcher === undefined ? { hooks } : { matcher, hooks },
+      );
 
       events[eventCapability.nativeEvent] = [...(events[eventCapability.nativeEvent] ?? []), ...groupEntries];
     }
@@ -196,7 +215,7 @@ function renderGroupedHookEvents(
 }
 
 export function renderCodexHookConfigObject(hooks: ReadonlyArray<CanonicalHook>): Record<string, unknown> | undefined {
-  const events = renderGroupedHookEvents(hooks, "codex", renderCodexHookCommand, new Set(["turn_complete"]));
+  const events = renderGroupedHookEvents(hooks, "codex", renderCodexHookCommand);
 
   if (Object.keys(events).length === 0) {
     return undefined;
@@ -210,65 +229,10 @@ export function renderCodexHookConfigObject(hooks: ReadonlyArray<CanonicalHook>)
   };
 }
 
-export function resolveCodexNotifyCommand(hooks: ReadonlyArray<CanonicalHook>): string[] | undefined {
-  let notifyCommand: string[] | undefined;
-
-  for (const hook of hooks) {
-    for (const [eventName, handlers] of Object.entries(hook.events) as Array<
-      [CanonicalHookEvent, CanonicalHook["events"][CanonicalHookEvent]]
-    >) {
-      if (eventName !== "turn_complete") {
-        continue;
-      }
-
-      if (!handlers || handlers.length === 0) {
-        continue;
-      }
-
-      for (const handler of handlers) {
-        const command = resolveCodexHandlerCommand(hook, handler);
-        if (!command) {
-          continue;
-        }
-
-        if (!notifyCommand) {
-          notifyCommand = command;
-          continue;
-        }
-
-        if (!stringArrayEquals(notifyCommand, command)) {
-          throw new Error(
-            `HOOK_NOTIFY_CONFLICT: codex supports one notify command, but hook '${hook.id}' defines a different command`,
-          );
-        }
-      }
-    }
-  }
-
-  return notifyCommand;
-}
-
-function resolveCodexHandlerCommand(hook: CanonicalHook, handler: CanonicalHookHandler) {
-  if (handler.type === "notify") {
-    return stableHookCommandArray(handler.command);
-  }
-
-  if (handler.type === "command") {
-    const command = resolveCodexCommand(handler);
-    if (!command) {
-      handleUnsupported(hook, "codex", "command fields");
-      return undefined;
-    }
-    return stableHookCommandArray(command);
-  }
-
-  handleUnsupported(hook, "codex", `handler type '${(handler as { type?: string }).type ?? "unknown"}'`);
-  return undefined;
-}
-
 function renderCodexHookCommand(
   hook: CanonicalHook,
   handler: CanonicalHookCommandHandler,
+  event: CanonicalHookEvent,
 ): Record<string, unknown> | undefined {
   if (handler.cwd) {
     handleUnsupported(hook, "codex", "'cwd' on command handler");
@@ -279,19 +243,19 @@ function renderCodexHookCommand(
     return undefined;
   }
 
-  const command = resolveCodexCommand(handler);
-  if (!command) {
-    handleUnsupported(hook, "codex", "command fields");
+  const { linux, mac, windows } = platformCommands(handler);
+  if (!linux || linux !== mac || !windows) {
+    handleUnsupported(hook, "codex", "platform-specific commands without a common Unix command and a Windows command");
     return undefined;
   }
-
-  const output: Record<string, unknown> = {
-    type: "command",
-    command,
-  };
-
+  const output: Record<string, unknown> = { type: "command", command: linux };
+  if (windows !== linux) output.command_windows = windows;
   const timeout = handler.timeout ?? handler.timeoutSec;
   if (timeout) {
+    if ((event === "session_end" || event === "interrupt") && timeout > 3) {
+      handleUnsupported(hook, "codex", "timeout greater than 3 seconds on " + event);
+      return undefined;
+    }
     output.timeout = timeout;
   }
   if (handler.statusMessage) {
@@ -305,12 +269,12 @@ function renderClaudeCommand(
   hook: CanonicalHook,
   handler: CanonicalHookCommandHandler,
 ): Record<string, unknown> | undefined {
-  if (handler.statusMessage) {
-    handleUnsupported(hook, "claude", "'statusMessage' on command handler");
+  if (handler.cwd || handler.env) {
+    handleUnsupported(hook, "claude", "cwd/env on command handler");
     return undefined;
   }
 
-  const command = resolveGenericCommand(handler);
+  const command = portableCommand(hook, handler, "claude");
   if (!command) {
     return undefined;
   }
@@ -320,13 +284,7 @@ function renderClaudeCommand(
     command,
   };
 
-  if (handler.cwd) {
-    output.cwd = handler.cwd;
-  }
-  if (handler.env) {
-    output.env = handler.env;
-  }
-
+  if (handler.statusMessage) output.statusMessage = handler.statusMessage;
   const timeout = handler.timeout ?? handler.timeoutSec;
   if (timeout) {
     output.timeout = timeout;
@@ -415,34 +373,38 @@ function renderCursorCommand(
   return output;
 }
 
+function platformCommands(handler: CanonicalHookCommandHandler) {
+  return {
+    linux: handler.linux ?? handler.bash ?? handler.command,
+    mac: handler.osx ?? handler.bash ?? handler.command,
+    windows: handler.windows ?? handler.powershell ?? handler.command,
+  };
+}
+
+function portableCommand(
+  hook: CanonicalHook,
+  handler: CanonicalHookCommandHandler,
+  provider: "claude" | "antigravity",
+) {
+  const { linux, mac, windows } = platformCommands(handler);
+  if (!linux || linux !== mac || linux !== windows) {
+    handleUnsupported(hook, provider, "divergent or incomplete platform-specific commands");
+    return undefined;
+  }
+  return linux;
+}
+
 function resolveGenericCommand(handler: CanonicalHookCommandHandler): string | undefined {
   return handler.command ?? handler.bash ?? handler.linux ?? handler.osx ?? handler.powershell ?? handler.windows;
 }
 
-function resolveCodexCommand(handler: CanonicalHookCommandHandler): string | undefined {
-  return resolveGenericCommand(handler);
-}
-
 function handleUnsupported(hook: CanonicalHook, provider: ProviderId, capability: string): void {
   if (hook.mode === "best_effort") {
+    hook.onUnsupported?.(capability);
     return;
   }
 
   throw new Error(
     `HOOK_EVENT_UNSUPPORTED: provider '${provider}' does not support ${capability} used by hook '${hook.id}'`,
   );
-}
-
-function stringArrayEquals(left: string[], right: string[]): boolean {
-  if (left.length !== right.length) {
-    return false;
-  }
-
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) {
-      return false;
-    }
-  }
-
-  return true;
 }
