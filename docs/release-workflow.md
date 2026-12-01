@@ -9,6 +9,10 @@ This repository publishes `@madebywild/agent-harness-manifest`, `@madebywild/age
 - Trigger: `push` on tags matching `v*`
 - Publish does not run on branch pushes.
 
+## Publishing identity
+
+Each npm package trusts the GitHub Actions workflow `publish-npm.yml` in `madebywild/agent-harness` and allows direct publishing. The GitHub-hosted runner uses `id-token: write` and the npm CLI bundled with Node 24 to authenticate through OpenID Connect. Each package declares the same GitHub repository URL. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
+
 ## Release Steps
 
 1. Bump versions in lockstep.
@@ -68,8 +72,7 @@ Key checks:
    - Symptom: release guard fails with mismatch error.
    - Fix: align tag and package versions.
 3. npm auth failure.
-   - Symptom: `E401`/`E403` during `npm view` or `pnpm publish`.
-   - Fix: verify `NPM_TOKEN` secret and npm publish permissions.
+   - For a rejected upload, check the affected package’s trusted publisher, its direct publish permission, the repository URL, and the workflow’s `id-token: write` permission.
 4. npm propagation delay.
    - Symptom: publish succeeded but verify step cannot see package yet.
    - Fix: rely on built-in retry or re-run verify.

@@ -1,6 +1,6 @@
 {
   "name": "@madebywild/agent-harness-tui",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "license": "MIT",
   "private": false,
   "type": "module",
@@ -25,6 +25,11 @@
     "components",
     "storybook"
   ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/madebywild/agent-harness.git",
+    "directory": "packages/tui"
+  },
   "publishConfig": {
     "access": "public"
   },
