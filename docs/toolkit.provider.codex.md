@@ -10,28 +10,6 @@ Builds the Codex provider adapter.
 
 ## Provider behavior
 
-- Defaults from `PROVIDER_DEFAULTS.codex`.
-- MCP format: TOML.
-- Uses `renderProviderState` to merge enabled MCP/subagent/hook-state into one TOML artifact.
-- Remote MCP server entries authored with `serverUrl` are rendered as Codex's `url` field (see
-  [`normalizeMcpServerUrlField`](toolkit.provider.mcp.md), applied to every provider, not just Codex).
-- TOML payload can include:
-  - `mcp_servers` (merged MCP servers)
-  - `agents.<id>` entries (enabled subagents, with `developer_instructions`, `description`, and supported
-    provider-specific options)
-  - inline `[hooks]` config plus `[features] hooks = true` when Codex lifecycle hook events are projected
-  - `notify = [...]` (projected from hook `turn_complete`)
-- Returns no artifact when merged payload is empty.
-- Output string is normalized to one trailing newline.
+Codex reads repository skills from `.agents/skills/<id>/` and custom agents from `.codex/agents/<id>.toml`. Each agent file supplies `name`, `description`, and `developer_instructions`. Codex discovers an agent by its declared name. Duplicate names in one project agent directory block apply. Model options and supported feature or skill restrictions belong in its Codex override. Use the parent configuration for sandbox policy and MCP. The framework reports unsupported agent options during planning. [OpenAI custom agents](https://learn.chatgpt.com/docs/agent-configuration/subagents)
 
-## Subagent options
-
-Codex subagents render inline under `[agents.<id>]` in `.codex/config.toml`. Provider override `options` support:
-
-- `model`
-- `tools`
-- `reasoning` / `model_reasoning_effort`
-- `sandbox_mode`
-- `mcp_servers`
-- `skills.config`
-- `nickname_candidates`
+MCP servers, project settings and lifecycle hooks share `.codex/config.toml`. A project `turn_complete` notification produces a diagnostic. To run code at `Stop`, author a command that handles that event's input. When two entities define incompatible settings for the same field, planning reports `SETTINGS_CONFLICT`.

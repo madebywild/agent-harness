@@ -96,9 +96,9 @@ test("engine importSkill writes multi-file skill source, manifest registration, 
     applyResult.diagnostics.some((diagnostic) => diagnostic.severity === "error"),
     false,
   );
-  await assert.doesNotReject(async () => fs.stat(path.join(cwd, ".codex/skills/web-design-guidelines/SKILL.md")));
+  await assert.doesNotReject(async () => fs.stat(path.join(cwd, ".agents/skills/web-design-guidelines/SKILL.md")));
   await assert.doesNotReject(async () =>
-    fs.stat(path.join(cwd, ".codex/skills/web-design-guidelines/references/checklist.md")),
+    fs.stat(path.join(cwd, ".agents/skills/web-design-guidelines/references/checklist.md")),
   );
 });
 
@@ -233,4 +233,83 @@ test("engine importSkill collision result omits metadataPath when nothing is wri
 
   assert.ok(result.diagnostics.some((diagnostic) => diagnostic.code === "SKILL_IMPORT_COLLISION"));
   assert.equal(result.metadataPath, undefined);
+});
+
+test("replacement preflights files and retains target, overrides and executability", async (t) => {
+  const cwd = await mkTmpRepo();
+  const engine = new HarnessEngine(cwd);
+  await engine.init();
+  await engine.addSkill("lookup", { target: "apps/site" });
+  const dir = path.join(cwd, ".harness/src/skills/lookup");
+  const sidecar = path.join(dir, "OVERRIDES.claude.yaml");
+  await fs.writeFile(sidecar, "version: 1\nenabled: false\n");
+  const manifestFile = path.join(cwd, ".harness/manifest.json");
+  const originalManifest = JSON.parse(await fs.readFile(manifestFile, "utf8"));
+  const privateDir = path.join(dir, "local");
+  const privateOverride = path.join(privateDir, "policy.yaml");
+  await fs.mkdir(privateDir, { mode: 0o700 });
+  await fs.rename(path.join(dir, "OVERRIDES.codex.yaml"), privateOverride);
+  originalManifest.entities[0].overrides.codex = ".harness/src/skills/lookup/local/policy.yaml";
+  await fs.writeFile(manifestFile, JSON.stringify(originalManifest));
+  await fs.chmod(privateOverride, 0o600);
+  await fs.chmod(dir, 0o700);
+  const before = await fs.readFile(path.join(dir, "SKILL.md"));
+  const file = (name: string) => ({ path: name, content: "sample", sha256: "", sizeBytes: 6, mode: 0o755 });
+  const replace = (names: string[]) =>
+    engine.importSkill(
+      { source: "fixture", upstreamSkill: "lookup", replace: true },
+      {
+        prepareImportImpl: async () => ({
+          ok: true,
+          files: names.map(file),
+          audit: passingAudit(),
+          diagnostics: [],
+          rawText: "",
+        }),
+      },
+    );
+  for (const reserved of [
+    "OVERRIDES.claude.yaml",
+    "OVERRIDES.claude.yaml/nested",
+    "overrides.Claude.yaml",
+    "LOCAL",
+    "local/POLICY.yaml/asset",
+    "LOCAL/sibling.md",
+  ]) {
+    await assert.rejects(replace(["SKILL.md", reserved]), /SKILL_IMPORT_RESERVED_PATH/u);
+  }
+  await assert.rejects(replace(["SKILL.md", "file", "file/nested"]));
+  assert.deepEqual(await fs.readFile(path.join(dir, "SKILL.md")), before);
+  const provenance = path.join(cwd, ".harness/imports/skills/lookup.json");
+  const snapshots = [
+    manifestFile,
+    path.join(cwd, ".harness/manifest.lock.json"),
+    path.join(cwd, ".harness/managed-index.json"),
+  ];
+  const beforeMetadata = await Promise.all(snapshots.map((file) => fs.readFile(file)));
+  const rename = fs.rename.bind(fs);
+  const failure = t.mock.method(fs, "rename", async (from, dest) => {
+    if (dest === provenance && String(from).endsWith(".tmp")) throw new Error("provenance write failed");
+    return rename(from, dest);
+  });
+  await assert.rejects(replace(["SKILL.md", "check.sh"]), /provenance write failed/u);
+  failure.mock.restore();
+  assert.deepEqual(await Promise.all(snapshots.map((file) => fs.readFile(file))), beforeMetadata);
+  assert.deepEqual(await fs.readFile(path.join(dir, "SKILL.md")), before);
+  await assert.rejects(fs.stat(provenance), { code: "ENOENT" });
+  const mask = process.umask(0o077);
+  try {
+    await replace(["SKILL.md", "check.sh"]);
+    assert.equal((await fs.stat(path.join(dir, "check.sh"))).mode & 0o111, 0o111);
+  } finally {
+    process.umask(mask);
+  }
+  await replace(["SKILL.md", "check.sh"]);
+  assert.equal((await fs.stat(dir)).mode & 0o777, 0o700);
+  assert.equal((await fs.stat(privateDir)).mode & 0o777, 0o700);
+  assert.equal((await fs.stat(privateOverride)).mode & 0o777, 0o600);
+  assert.equal((await fs.stat(path.join(dir, "check.sh"))).mode & 0o111, 0o111);
+  assert.equal(await fs.readFile(sidecar, "utf8"), "version: 1\nenabled: false\n");
+  const manifest = JSON.parse(await fs.readFile(path.join(cwd, ".harness/manifest.json"), "utf8"));
+  assert.equal(manifest.entities[0].target, "apps/site");
 });

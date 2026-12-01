@@ -58,14 +58,16 @@ root instructions file. This is automatic: a single `target` does the right thin
 | Artifact | Claude | Codex | Copilot | Cursor |
 | --- | --- | --- | --- | --- |
 | prompt (`CLAUDE.md` / `AGENTS.md`) | nests | nests | root only (all sections merge) | n/a (no prompt) |
-| skill | nests | root | root | root |
-| subagent / command | nests | n/a¹ / root | root | root |
+| skill | nests | nests | root | root |
+| subagent / command | nests | root / n/a¹ | root | root |
 | mcp / hook | nests² | root (`config.toml`) | root | root |
+
+Antigravity nests instructions, skills, agents, MCP and hooks with the package.
 
 ¹ Codex has no command artifact. ² Claude `.mcp.json` / `.claude/settings.json` are only read
 when Claude starts in that directory.
 
-So co-location pays off most for **Claude** (all artifacts) and **Codex prompts**. For a
+So co-location pays off most for **Claude** (all artifacts) and **Codex prompts and skills**. For a
 root-only provider the harness emits a non-blocking diagnostic:
 
 - `TARGET_ROUTED_TO_ROOT` (info) — a namespaced/aggregated artifact (including a targeted prompt

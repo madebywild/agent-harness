@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { isSkillOverrideFile } from "./engine/utils.js";
 import type {
   Diagnostic,
   SkillAuditDecision,
@@ -12,13 +13,14 @@ import type {
   SkillDiscoveryResult,
   SkillsFindResult,
 } from "./types.js";
-import { normalizeRelativePath, sha256 } from "./utils.js";
+import { isTextFile, normalizeRelativePath, sha256 } from "./utils.js";
 
 const execFileAsync = promisify(execFile);
 
 export const SKILLS_CLI_VERSION = "1.4.6";
 
 export interface ImportedSkillFile {
+  mode?: number;
   path: string;
   content: string;
   /** Defaults to `"utf8"` when omitted. Binary files use `"base64"`. */
@@ -456,7 +458,6 @@ async function readImportedSkillFiles(
   const files: ImportedSkillFile[] = [];
   const queue = [skillRootAbs];
   let totalBytes = 0;
-  const utf8Decoder = new TextDecoder("utf8", { fatal: true });
   const openReadOnlyNoFollow =
     process.platform === "win32" ? fsConstants.O_RDONLY : fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
 
@@ -514,6 +515,15 @@ async function readImportedSkillFiles(
         continue;
       }
 
+      if (isSkillOverrideFile(relativePath)) {
+        diagnostics.push({
+          code: "SKILL_IMPORT_RESERVED_PATH",
+          severity: "error",
+          message: "Imported skill contains a harness provider override: " + relativePath,
+        });
+        continue;
+      }
+
       if (absoluteStat.size > limits.maxFileBytes) {
         diagnostics.push({
           code: "SKILL_IMPORT_PAYLOAD_FILE_TOO_LARGE",
@@ -558,20 +568,8 @@ async function readImportedSkillFiles(
         continue;
       }
 
-      let content: string;
-      let encoding: "utf8" | "base64" = "utf8";
-      try {
-        const decoded = utf8Decoder.decode(buffer);
-        if (decoded.includes("\u0000")) {
-          content = buffer.toString("base64");
-          encoding = "base64";
-        } else {
-          content = decoded;
-        }
-      } catch {
-        content = buffer.toString("base64");
-        encoding = "base64";
-      }
+      const encoding = isTextFile(buffer) ? "utf8" : "base64";
+      const content = buffer.toString(encoding);
 
       totalBytes += buffer.length;
       if (totalBytes > limits.maxTotalBytes) {
@@ -588,7 +586,8 @@ async function readImportedSkillFiles(
         path: relativePath,
         content,
         encoding,
-        sha256: sha256(content),
+        sha256: sha256(buffer),
+        mode: absoluteStat.mode & 0o777,
         sizeBytes: buffer.length,
       });
 

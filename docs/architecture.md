@@ -106,7 +106,7 @@ Notes:
 - `mode` defaults to `"strict"`; `"best_effort"` suppresses unsupported-provider failures.
 - Supported canonical handler types are `command` and `notify`.
 - `events` is required; unknown canonical event names are validation errors.
-- `notify` handlers currently model Codex notification behavior (`agent-turn-complete`).
+- `notify` handlers describe older input for migration diagnostics (`agent-turn-complete`).
 
 ## Provider mapping rules
 
@@ -132,14 +132,14 @@ Notes:
 
 - Claude: one markdown file per subagent at `.claude/agents/<id>.md`
 - Copilot: one markdown file per subagent at `.github/agents/<id>.agent.md`
-- Codex: merged into `.codex/config.toml` under `[agents.<id>]`
+- Codex: one TOML file at `.codex/agents/<id>.toml`
+- Antigravity: one Markdown file at `.agents/agents/<id>.md`
 
 ### Hook
 
 - Claude: rendered into `.claude/settings.json` as `hooks` configuration.
 - Copilot: rendered into `.github/hooks/harness.generated.json` (`version: 1` + `hooks` map).
-- Codex: projected into `.codex/config.toml` as inline `[hooks]` lifecycle tables for supported events, plus top-level
-  `notify = [...]` for canonical `turn_complete`.
+- Codex: projected into `.codex/config.toml` as inline `[hooks]` lifecycle tables for supported events. Project-level `turn_complete` produces a diagnostic.
 
 In strict mode, unsupported provider/event/type projections fail with `HOOK_EVENT_UNSUPPORTED`.
 
@@ -192,7 +192,7 @@ High-level flow (`loader.ts` + `planner.ts` + `engine.ts`):
 5. Load canonical entities + provider override sidecars (with env var substitution).
 6. Render provider artifacts through adapters:
    - per-entity renders (`prompt`, `skill`, `subagent`, `hook`)
-   - optional provider-state render (`codex` composite state for MCP/subagent/lifecycle hooks/notify)
+   - optional provider-state render (`codex` composite state for MCP and lifecycle hooks)
 7. Detect collisions, unmanaged collisions, drift, creates, updates, and stale deletes.
 8. Build deterministic `operations`, `nextLock`, and `nextManagedIndex`.
 9. `plan` returns diagnostics/operations only.

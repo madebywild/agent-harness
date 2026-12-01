@@ -8,6 +8,16 @@ import type {
 } from "./types.js";
 
 export const CANONICAL_HOOK_EVENTS = [
+  "pre_skill_shell_command",
+  "message_display",
+  "directory_added",
+  "pre_model_switch",
+  "post_model_switch",
+  "pre_invocation",
+  "post_invocation",
+  "interrupt",
+  "pre_model_request",
+  "post_model_request",
   "session_start",
   "session_end",
   "prompt_submit",

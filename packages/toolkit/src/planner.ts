@@ -1,23 +1,26 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { ManagedIndex, ManifestLock, ProviderId } from "@madebywild/agent-harness-manifest";
 import { LATEST_VERSION_BY_KIND } from "@madebywild/agent-harness-manifest";
-import type { HarnessPaths } from "./paths.js";
+import { entityOverridePath, type HarnessPaths } from "./paths.js";
+import { readPendingOutputs } from "./pending-outputs.js";
 import { buildBuiltinAdapters } from "./providers.js";
-import { collectManagedSourcePaths } from "./repository.js";
 import type { Diagnostic, InternalPlanResult, LoadResult, Operation, RenderedArtifact } from "./types.js";
-import { deepEqual, normalizeRelativePath, nowIso, readTextIfExists, sha256, uniqSorted } from "./utils.js";
+import { deepEqual, normalizeRelativePath, nowIso, readOutput, sha256, uniqSorted } from "./utils.js";
 
 interface DesiredArtifact {
+  mode?: number;
   path: string;
   provider: ProviderId;
-  content: string;
+  content: Buffer;
+  providers: ProviderId[];
+  sharedNativePath?: boolean;
   ownerEntityIds: string[];
 }
 
 export async function buildPlan(
   paths: HarnessPaths,
   loaded: LoadResult,
-  managedIndex: ManagedIndex,
   previousLock: ManifestLock | null,
 ): Promise<InternalPlanResult> {
   const diagnostics: Diagnostic[] = [...loaded.diagnostics];
@@ -31,6 +34,18 @@ export async function buildPlan(
 
   for (const provider of enabledProviders) {
     const adapter = adapters[provider];
+    const hooks = loaded.hooks.map(({ canonical }) => ({
+      ...canonical,
+      onUnsupported: (capability: string) => {
+        diagnostics.push({
+          severity: "warning",
+          code: "HOOK_PROJECTION_SKIPPED",
+          entityId: canonical.id,
+          provider,
+          message: "Skipped unsupported " + capability,
+        });
+      },
+    }));
     const providerSettings = loaded.settings.find((entry) => entry.canonical.provider === provider);
 
     // Prompt-sections compose into a single system-prompt artifact per output path; the adapter
@@ -93,7 +108,7 @@ export async function buildPlan(
             mcpOverrideByEntity,
             subagents: loaded.subagents.map((subagent) => subagent.canonical),
             subagentOverrideByEntity,
-            hooks: loaded.hooks.map((hook) => hook.canonical),
+            hooks,
             hookOverrideByEntity,
             settings: providerSettings?.canonical,
           })),
@@ -148,12 +163,7 @@ export async function buildPlan(
         const hookOverrideByEntity = new Map(
           loaded.hooks.map((hook) => [hook.entity.id, hook.overrideByProvider.get(provider)] as const),
         );
-        artifacts.push(
-          ...(await adapter.renderHooks(
-            loaded.hooks.map((hook) => hook.canonical),
-            hookOverrideByEntity,
-          )),
-        );
+        artifacts.push(...(await adapter.renderHooks(hooks, hookOverrideByEntity)));
       } catch (error) {
         const parsed = parseCodedError(error);
         diagnostics.push({
@@ -180,6 +190,10 @@ export async function buildPlan(
           code: "SUBAGENT_RENDER_FAILED",
           severity: "error",
           message: error instanceof Error ? error.message : "Subagent render failed",
+          path:
+            subagent.overrideByProvider.get(provider)?.options || subagent.overrideByProvider.get(provider)?.targetPath
+              ? entityOverridePath(subagent.entity, provider)
+              : subagent.entity.sourcePath,
           entityId: subagent.entity.id,
           provider,
         });
@@ -207,38 +221,59 @@ export async function buildPlan(
 
   const desiredByPath = new Map<string, DesiredArtifact>();
 
+  function reservedOutput(output: string): boolean {
+    if (!output.split("/").some((part) => [".harness", ".git"].includes(part.toLowerCase()))) return false;
+    diagnostics.push({
+      code: "OUTPUT_PATH_RESERVED",
+      severity: "error",
+      path: output,
+      message: "Provider artifacts cannot write into harness or Git metadata directories.",
+    });
+    return true;
+  }
+
   for (const artifact of artifacts) {
     const normalizedPath = normalizeRelativePath(artifact.path);
+    if (reservedOutput(normalizedPath)) continue;
     const ownerEntityIds = uniqSorted(
       artifact.ownerEntityId
         .split(",")
         .map((entry) => entry.trim())
         .filter(Boolean),
     );
+    const bytes = Buffer.from(artifact.content, artifact.encoding ?? "utf8");
     const existing = desiredByPath.get(normalizedPath);
 
     if (!existing) {
       desiredByPath.set(normalizedPath, {
         path: normalizedPath,
         provider: artifact.provider,
-        content: artifact.content,
+        content: bytes,
+        mode: artifact.mode,
+        providers: [artifact.provider],
+        sharedNativePath: artifact.sharedNativePath,
         ownerEntityIds,
       });
       continue;
     }
 
-    if (existing.provider !== artifact.provider) {
+    if (
+      existing.provider === artifact.provider ||
+      !existing.sharedNativePath ||
+      !artifact.sharedNativePath ||
+      !deepEqual(existing.ownerEntityIds, ownerEntityIds)
+    ) {
       diagnostics.push({
         code: "OUTPUT_PATH_COLLISION",
         severity: "error",
-        message: `Multiple providers generated the same output path '${normalizedPath}' (${existing.provider}, ${artifact.provider})`,
+        message: `Multiple artifacts target the same output path '${normalizedPath}' (${existing.provider}, ${artifact.provider})`,
         path: normalizedPath,
         provider: artifact.provider,
       });
       continue;
     }
 
-    if (existing.content !== artifact.content) {
+    if (!existing.content.equals(bytes) || existing.mode !== artifact.mode) {
       diagnostics.push({
         code: "OUTPUT_PATH_COLLISION",
         severity: "error",
@@ -249,17 +284,30 @@ export async function buildPlan(
       continue;
     }
 
-    existing.ownerEntityIds = uniqSorted([...existing.ownerEntityIds, ...ownerEntityIds]);
+    existing.providers.push(artifact.provider);
+  }
+
+  if (enabledProviders.includes("codex") && enabledProviders.includes("antigravity")) {
+    for (const artifact of desiredByPath.values()) {
+      if (artifact.sharedNativePath && artifact.providers.length !== 2)
+        diagnostics.push({
+          severity: "error",
+          code: "SHARED_OUTPUT_VISIBILITY",
+          path: artifact.path,
+          message:
+            "Both enabled providers discover this native path. Align their projections or choose separate instruction paths.",
+        });
+    }
   }
 
   const operations: Operation[] = [];
-  const managedOutputSet = new Set(managedIndex.managedOutputPaths.map((entry) => normalizeRelativePath(entry)));
-
+  const previousOutputs = new Map(previousLock?.outputs.map((output) => [normalizeRelativePath(output.path), output]));
+  // A killed apply may already have published some of its exclusively created files.
+  const pending = await readPendingOutputs(paths);
   for (const [artifactPath, artifact] of [...desiredByPath.entries()].sort(([left], [right]) =>
     left.localeCompare(right),
   )) {
-    const absolutePath = path.join(paths.root, artifactPath);
-    const existingText = await readTextIfExists(absolutePath);
+    const existingText = await readOutput(paths.root, artifactPath);
 
     if (existingText === null) {
       operations.push({
@@ -271,19 +319,44 @@ export async function buildPlan(
       continue;
     }
 
-    if (!managedOutputSet.has(artifactPath)) {
+    const previous = previousOutputs.get(artifactPath);
+    const currentHash = sha256(existingText);
+    const resumed = pending.get(artifactPath) === currentHash;
+    if (!previous && !resumed) {
       diagnostics.push({
         code: "OUTPUT_COLLISION_UNMANAGED",
         severity: "error",
         message: `Target '${artifactPath}' already exists but is not managed by harness`,
         path: artifactPath,
         provider: artifact.provider,
-        hint: "Move or remove the file before running apply (v1 does not import/adopt existing files).",
+        hint: "Move the existing file aside or import it before applying.",
       });
       continue;
     }
 
-    if (existingText === artifact.content) {
+    const contentMatches = existingText.equals(artifact.content);
+    if (
+      previous &&
+      !resumed &&
+      !contentMatches &&
+      currentHash !== previous.contentSha256 &&
+      (sha256(artifact.content) !== previous.contentSha256 ||
+        previous.ownerEntityIds.some((id) => !artifact.ownerEntityIds.includes(id)) ||
+        previous.providers.some((provider) => !artifact.providers.includes(provider)))
+    ) {
+      diagnostics.push({
+        severity: "error",
+        code: "STALE_OUTPUT_MODIFIED",
+        path: artifactPath,
+        message: "Local edits conflict with a changed projection or output ownership.",
+        hint: "Preserve your edits in the source or move the edited file aside before applying.",
+      });
+      continue;
+    }
+    const executionMatches =
+      artifact.mode === undefined ||
+      ((await fs.stat(path.join(paths.root, artifactPath))).mode & 0o111) === (artifact.mode & 0o111);
+    if (contentMatches && executionMatches) {
       operations.push({
         type: "noop",
         path: artifactPath,
@@ -296,17 +369,33 @@ export async function buildPlan(
         path: artifactPath,
         provider: artifact.provider,
         reason: "content drift or source changed",
+        expectedSha256: currentHash,
       });
     }
   }
 
-  const desiredPaths = new Set(desiredByPath.keys());
-  for (const stalePath of [...managedOutputSet].sort((left, right) => left.localeCompare(right))) {
-    if (!desiredPaths.has(stalePath)) {
+  for (const stalePath of [...new Set([...previousOutputs.keys(), ...pending.keys()])].sort((left, right) =>
+    left.localeCompare(right),
+  )) {
+    if (!desiredByPath.has(stalePath) && !reservedOutput(stalePath)) {
+      const current = await readOutput(paths.root, stalePath);
+      if (!current) continue;
+      const currentHash = sha256(current);
+      if (currentHash !== previousOutputs.get(stalePath)?.contentSha256 && currentHash !== pending.get(stalePath)) {
+        diagnostics.push({
+          code: "STALE_OUTPUT_MODIFIED",
+          severity: "error",
+          path: stalePath,
+          message:
+            "Stale output differs from the last applied file. Preserve your edits and move it aside before applying.",
+        });
+        continue;
+      }
       operations.push({
         type: "delete",
         path: stalePath,
         reason: "stale managed artifact",
+        expectedSha256: currentHash,
       });
     }
   }
@@ -408,7 +497,7 @@ export async function buildPlan(
   const outputRecords = [...desiredByPath.values()]
     .map((artifact) => ({
       path: artifact.path,
-      provider: artifact.provider,
+      providers: artifact.providers,
       contentSha256: sha256(artifact.content),
       ownerEntityIds: artifact.ownerEntityIds,
     }))
@@ -441,24 +530,18 @@ export async function buildPlan(
 
   const nextManagedIndex: ManagedIndex = {
     version: LATEST_VERSION_BY_KIND["managed-index"] as ManagedIndex["version"],
-    managedSourcePaths: collectManagedSourcePaths(loaded.manifest),
+    managedSourcePaths: loaded.managedSourcePaths,
     managedOutputPaths: [...desiredByPath.keys()].sort((left, right) => left.localeCompare(right)),
   };
 
   return {
-    operations: operations.sort((left, right) => left.path.localeCompare(right.path)),
+    operations: operations.sort(
+      (left, right) =>
+        Number(left.type === "delete") - Number(right.type === "delete") || left.path.localeCompare(right.path),
+    ),
     diagnostics,
     nextLock,
-    artifactsByPath: new Map(
-      [...desiredByPath.entries()].map(([artifactPath, artifact]) => [
-        artifactPath,
-        {
-          content: artifact.content,
-          provider: artifact.provider,
-          ownerEntityIds: artifact.ownerEntityIds,
-        },
-      ]),
-    ),
+    artifactsByPath: desiredByPath,
     nextManagedIndex,
   };
 }

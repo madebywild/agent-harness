@@ -6,7 +6,7 @@ export const LATEST_SCHEMA_MAJOR = 1;
 
 export const LATEST_VERSION_BY_KIND: Record<DocumentKind, number> = {
   manifest: LATEST_SCHEMA_MAJOR,
-  lock: LATEST_SCHEMA_MAJOR,
+  lock: 2,
   "managed-index": LATEST_SCHEMA_MAJOR,
   "provider-override": LATEST_SCHEMA_MAJOR,
   "behavior-map": LATEST_SCHEMA_MAJOR,

@@ -12,7 +12,7 @@ Transforms loaded canonical state into:
 
 ## Exported API
 
-- `buildPlan(paths, loaded, managedIndex, previousLock)`
+- `buildPlan(paths, loaded, previousLock)`
 
 ## Planning flow
 
@@ -21,18 +21,20 @@ Transforms loaded canonical state into:
 - Supports dedicated hook rendering (`renderHooks`) for providers with separate hook files.
 - Normalizes artifact paths and coalesces by path.
 - Detects output collisions (`OUTPUT_PATH_COLLISION`):
-  - cross-provider same-path collisions are errors
-  - same-provider collisions with different content are errors
-- Compares desired outputs with disk state and managed index:
+  - Codex and Antigravity can co-own the same native instructions or skill file when source owners and bytes agree
+  - conflicting owners, bytes, or explicit colliding path overrides block apply
+  - artifacts targeting harness or Git metadata block apply
+- Compares desired outputs with disk state and the last applied lock. An index entry alone cannot authorize a write.
   - missing file => `create`
-  - managed + changed => `update`
+  - changed projection plus conflicting local edits => `STALE_OUTPUT_MODIFIED`
+  - managed with a change on only one side => `update`
   - managed + unchanged => `noop`
   - unmanaged existing target => `OUTPUT_COLLISION_UNMANAGED` diagnostic
-- Emits `delete` for stale managed outputs not present in desired set.
+- Checks stale outputs against their last-applied hashes. Edited files block the entire apply. New writes precede deletions. Interrupted creations and updates retain hard-link receipts in an ignored directory. Apply and migration serialize publication with a workspace lock.
 
 ## Lock/index behavior
 
-- Lock payload includes manifest fingerprint and entity/output hashes.
+- Lock payload includes manifest fingerprint, entity/output hashes, and the providers owning each output.
 - Hook entities participate in lock entity records.
 - `generatedAt` remains byte-stable when semantic lock payload is unchanged.
 - Managed index tracks:

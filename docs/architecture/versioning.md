@@ -98,24 +98,18 @@ v1 → v2 → v3 → ... → current
 - Each transformation is pure (input vN → output vN+1)
 - Migration is idempotent: running migrate on an already-current workspace is a no-op
 
-### Derived State Handling
+### Applied output ownership
 
-Lock files (`manifest.lock.json`) and managed-index (`managed-index.json`) are **derived state** — they can be recomputed from the manifest and source files. During migration:
-
-- These files are reset to empty canonical structures if they cannot be migrated via chain
-- After migration, the CLI rebuilds them from the desired rendered outputs
-- This "reset and rebuild" strategy is safe because the data is derived, not authoritative
-
-**Post-migration implications**: After a lock/index reset, the next `harness apply` regenerates all outputs. The managed-index adopts the expected output paths during migration to prevent unmanaged file collision errors.
+The v1 to v2 lock migration converts each output's `provider` into a `providers` array. Existing paths, byte hashes, entity owners and registry provenance survive the migration. Migration rebuilds the output index from the last applied lock. The subsequent plan compares those paths with the active adapters' output. An unmanaged destination or an edited stale artifact must be resolved before apply. Interrupted output writes carry temporary ownership evidence until the lock and index have both been written.
 
 ### Write Order and Atomicity
 
-Migration writes files in deterministic order:
+Migration first repairs documents that already have current schema versions. It then writes the outdated documents in this order.
 
-1. Override sidecars
-2. Lock file (`manifest.lock.json`)
-3. Managed-index (`managed-index.json`)
-4. Manifest (`manifest.json`) — **last**
+1. Override sidecars and behavior map
+2. Managed index (`managed-index.json`)
+3. Lock file (`manifest.lock.json`)
+4. Manifest (`manifest.json`)
 
 **Atomicity guarantees**:
 
@@ -175,7 +169,7 @@ npx harness apply
 | Backup policy | Auto before migrate | Manual | Manual | N/A (etcd) | Critical, via plugin |
 | Rollback support | Manual from backup | Manual file copy | `migrate resolve` | Inherent (multi-version) | `helm rollback` |
 | Diagnostic command | `doctor` | No dedicated command | `migrate status` | `kubent` (third-party) | `helm lint` |
-| Derived state handling | Reset + rebuild | Single file (no split) | DB is authority | etcd storage migration | Re-render templates |
+| Derived state handling | Preserve applied ownership | Single file (no split) | DB is authority | etcd storage migration | Re-render templates |
 | Forward compat | Block writes | `terraform_version` field | N/A | Field preservation | v1 charts work in v3 |
 | Atomicity | Per-file + idempotent | Single file | DB transaction | etcd transaction | Single release object |
 
@@ -214,6 +208,6 @@ npx harness apply
 
 1. **Backup retention**: Backup directories accumulate indefinitely (manual pruning). They are excluded from source scanning to prevent unmanaged file collisions.
 
-2. **Concurrent migration**: Running `harness migrate` simultaneously from two processes could cause conflicts. In CI environments with parallel jobs, ensure serialization or use workspace locking at the CI level.
+2. **Concurrent migration**: Apply and migration share a workspace lock. A dry run performs no writes.
 
 3. **Downgrade prevention**: The CLI explicitly rejects downgrade attempts (`MIGRATION_DOWNGRADE_UNSUPPORTED`). Once migrated forward, restoration requires manual backup copy.

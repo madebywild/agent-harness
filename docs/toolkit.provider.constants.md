@@ -8,12 +8,13 @@ Stores default generated output locations for each provider.
 
 - `PROVIDER_DEFAULTS`
 - `getProviderDefaults(provider)`
+- `providerEmitsArtifact(provider, artifact)` and `isNestable(provider, artifact)`
 
 ## Default targets
 
 - `codex`
   - prompt: `AGENTS.md`
-  - skills: `.codex/skills`
+  - skills: `.agents/skills`
   - MCP: `.codex/config.toml`
   - hooks: `.codex/config.toml`
 - `claude`
@@ -31,3 +32,8 @@ Stores default generated output locations for each provider.
   - skills: `.cursor/skills`
   - MCP: `.cursor/mcp.json`
   - hooks: `.cursor/hooks.json`
+- `antigravity`
+  - prompt: `AGENTS.md`
+  - skills: `.agents/skills`
+  - MCP: `.agents/mcp_config.json`
+  - hooks: `.agents/hooks.json`

@@ -144,7 +144,7 @@ describe("preset workflow: starter preset lifecycle", { timeout: 120_000 }, () =
 
     // Codex outputs
     assert.ok(await fileExists(path.join(workspace, "AGENTS.md")));
-    assert.ok(await fileExists(path.join(workspace, ".codex/skills/reviewer/SKILL.md")));
+    assert.ok(await fileExists(path.join(workspace, ".agents/skills/reviewer/SKILL.md")));
     const codexPrompt = await readWorkspaceText(workspace, "AGENTS.md");
     assert.match(codexPrompt, /implementation-focused/u);
 
@@ -230,8 +230,7 @@ describe("preset workflow: starter preset lifecycle", { timeout: 120_000 }, () =
 
     // Subagent outputs present
     assert.ok(await fileExists(path.join(workspace, ".claude/agents/planner.md")));
-    const codexToml = await readWorkspaceText(workspace, ".codex/config.toml");
-    assert.match(codexToml, /\[agents\.planner\]/u);
+    assert.match(await readWorkspaceText(workspace, ".codex/agents/planner.toml"), /developer_instructions/u);
     assert.ok(await fileExists(path.join(workspace, ".github/agents/planner.agent.md")));
 
     // Hook outputs present
@@ -268,7 +267,7 @@ describe("preset workflow: starter preset lifecycle", { timeout: 120_000 }, () =
     assert.equal(apply.ok, true);
 
     assert.ok(!(await fileExists(path.join(workspace, ".claude/skills/reviewer/SKILL.md"))), "claude skill pruned");
-    assert.ok(!(await fileExists(path.join(workspace, ".codex/skills/reviewer/SKILL.md"))), "codex skill pruned");
+    assert.ok(!(await fileExists(path.join(workspace, ".agents/skills/reviewer/SKILL.md"))), "codex skill pruned");
     assert.ok(!(await fileExists(path.join(workspace, ".github/skills/reviewer/SKILL.md"))), "copilot skill pruned");
 
     // Other entities still intact

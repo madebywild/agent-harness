@@ -38,16 +38,11 @@ Official docs: https://code.claude.com/docs/en/sub-agents
 
 ### OpenAI Codex CLI
 
-| Item | Value |
-|------|-------|
-| Output path | `.codex/config.toml` |
-| Format | TOML, section `[agents.<subagent-id>]` |
-| Required fields | `description`, `developer_instructions` (body) |
-| Optional fields | `model`, `model_reasoning_effort`, `nickname_candidates` |
+Codex reads repository skills from `.agents/skills/<id>/` and custom agents from `.codex/agents/<id>.toml`. Each agent file supplies `name`, `description`, and `developer_instructions`. Model options and supported feature or skill restrictions belong in its Codex override. Use the parent configuration for sandbox policy and MCP. The framework reports unsupported agent options during planning. [OpenAI custom agents](https://learn.chatgpt.com/docs/agent-configuration/subagents)
 
-Harness writes all enabled subagents into `.codex/config.toml` under `[agents.<id>]` entries. The `description` drives when Codex routes to that agent role; the body becomes `developer_instructions`. Codex also supports standalone TOML agent files in `.codex/agents/` (outside of harness management), which are auto-discovered and take precedence over same-named inline entries.
+### Antigravity CLI
 
-Official docs: https://developers.openai.com/codex/config-reference
+Subagents render to `.agents/agents/<id>.md`. Use the provider override for native tool names, model tier and command execution policy.
 
 ### GitHub Copilot
 
@@ -240,7 +235,7 @@ options:
 After running `npx harness apply`, this produces:
 
 - `.claude/agents/code-reviewer.md` — used by Claude Code
-- An entry in `.codex/config.toml` under `[agents.code-reviewer]` — used by Codex
+- A standalone `.codex/agents/code-reviewer.toml` file — used by Codex
 - `.github/agents/code-reviewer.agent.md` — used by GitHub Copilot
 
 ---
@@ -264,7 +259,7 @@ npx harness plan
 npx harness apply
 ```
 
-Check `.claude/agents/`, `.codex/config.toml`, and `.github/agents/` to verify the rendered output.
+Check `.claude/agents/`, `.codex/agents/`, and `.github/agents/` to verify the rendered output.
 
 ---
 

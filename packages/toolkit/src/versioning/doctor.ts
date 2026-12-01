@@ -120,7 +120,8 @@ export async function runDoctor(paths: HarnessPaths): Promise<DoctorResult> {
   const migrationNeeded = files.some((status) => status.status === "outdated");
   const hasBlockingState = files.some((status) => ["unsupported", "invalid", "missing"].includes(status.status));
 
-  if (migrationNeeded && files.some((status) => status.status === "current")) {
+  const outdatedKinds = new Set(files.filter((file) => file.status === "outdated").map((file) => file.kind));
+  if (files.some((file) => file.status === "current" && outdatedKinds.has(file.kind))) {
     diagnostics.push({
       code: "MIGRATION_INCOMPLETE",
       severity: "error",

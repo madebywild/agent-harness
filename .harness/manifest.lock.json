@@ -8,7 +8,7 @@
         "copilot": "09bfcc6a14b83e2192b8673677725c84883ee9cd0c70e45c9ec09daa8f2b2847"
       },
       "registry": "local",
-      "sourceSha256": "5a7547e0eb48fad9bc2b423a9df938a2bd107742c12f6b04549d9e974fccd4c4",
+      "sourceSha256": "9340149e6c3dd9dbba7755adde6e5b8c25012c0efd9c6aa60db80d93e67d8adc",
       "type": "prompt_section"
     },
     {
@@ -48,7 +48,7 @@
         "copilot": "09bfcc6a14b83e2192b8673677725c84883ee9cd0c70e45c9ec09daa8f2b2847"
       },
       "registry": "local",
-      "sourceSha256": "8db61a35193d3a3b05ccb013edc4a6758c1460ad543ef5f8dd66fd45d15b3b24",
+      "sourceSha256": "88d66fce446cabed8f14f96048b827032afd8c1d01acd88ec5fb420f93d65c25",
       "type": "skill"
     },
     {
@@ -59,7 +59,7 @@
         "copilot": "09bfcc6a14b83e2192b8673677725c84883ee9cd0c70e45c9ec09daa8f2b2847"
       },
       "registry": "local",
-      "sourceSha256": "5fa2504b00cc4bbf4e85fba2b94fa5ac4cbb8439da25ded29112fef19675aa70",
+      "sourceSha256": "f0c719b06218fd6c5921ee9544583e8be49c2f72f2228a3b49a7e9b9b08b91e1",
       "type": "skill"
     },
     {
@@ -81,7 +81,7 @@
         "copilot": "09bfcc6a14b83e2192b8673677725c84883ee9cd0c70e45c9ec09daa8f2b2847"
       },
       "registry": "local",
-      "sourceSha256": "968de638b0b9294926a0dee4ec46dfefe2d5fa6fc9aebcc0bcaaa826de5f95b7",
+      "sourceSha256": "5f327ed269e5c1569ef48cae31b0ead237651a6a9db98599ef02854ece4efe4b",
       "type": "skill"
     },
     {
@@ -92,7 +92,7 @@
         "copilot": "09bfcc6a14b83e2192b8673677725c84883ee9cd0c70e45c9ec09daa8f2b2847"
       },
       "registry": "local",
-      "sourceSha256": "fc0a2e432eeaa80860d23495514d3a9c6c12497590f90180501e0043fa9366c9",
+      "sourceSha256": "87574236f93334fa17f617648721977f38824099909ebf620f3b553f294348bc",
       "type": "skill"
     },
     {
@@ -103,7 +103,7 @@
         "copilot": "09bfcc6a14b83e2192b8673677725c84883ee9cd0c70e45c9ec09daa8f2b2847"
       },
       "registry": "local",
-      "sourceSha256": "e8eeec14adde6b5747e0572436f5fbc66392344e47a33c94374078c1721d833c",
+      "sourceSha256": "920dca3206259979a6b6b57a1ca3f381575af6ea89d7d6c1608aaf04d09ff2d2",
       "type": "skill"
     },
     {
@@ -173,16 +173,108 @@
       "type": "subagent"
     }
   ],
-  "generatedAt": "2026-08-29T23:04:49.204Z",
+  "generatedAt": "2026-12-01T18:08:15.467Z",
   "manifestFingerprint": "4db0c5acac38017659b95fa7273200c2292db330bd5eb05ee16d74fb8a1e276c",
   "outputs": [
+    {
+      "contentSha256": "ab97c433dd8aff83142984834ccf6543ce1d41ddbdd79566879db6c441e33d5e",
+      "ownerEntityIds": [
+        "critical-review"
+      ],
+      "path": ".agents/skills/critical-review/SKILL.md",
+      "providers": [
+        "codex"
+      ]
+    },
+    {
+      "contentSha256": "f0e342a294795e2d681da9c33f0f6672983676e7eb022416d3216af44701e0bd",
+      "ownerEntityIds": [
+        "harness-command"
+      ],
+      "path": ".agents/skills/harness-command/SKILL.md",
+      "providers": [
+        "codex"
+      ]
+    },
+    {
+      "contentSha256": "09685ca6095d576950c0501a9fbb1eb7e5c5ce74041cd06708d3f44c860012c5",
+      "ownerEntityIds": [
+        "harness-hook"
+      ],
+      "path": ".agents/skills/harness-hook/SKILL.md",
+      "providers": [
+        "codex"
+      ]
+    },
+    {
+      "contentSha256": "f67e23ede905b09329fabaa5605b1c34e78a7c0f67e9dcb01c274fb6676aca2b",
+      "ownerEntityIds": [
+        "harness-mcp"
+      ],
+      "path": ".agents/skills/harness-mcp/SKILL.md",
+      "providers": [
+        "codex"
+      ]
+    },
+    {
+      "contentSha256": "4fc908c125e78dbba5a3c792f120a527f55e3aa12431792731c46a98ab1053d8",
+      "ownerEntityIds": [
+        "harness-prompt-section"
+      ],
+      "path": ".agents/skills/harness-prompt-section/SKILL.md",
+      "providers": [
+        "codex"
+      ]
+    },
+    {
+      "contentSha256": "e00b3daba0f74c392ad5f96173f27b2a19e3eb8e734629f667200f143314ab22",
+      "ownerEntityIds": [
+        "harness-settings"
+      ],
+      "path": ".agents/skills/harness-settings/SKILL.md",
+      "providers": [
+        "codex"
+      ]
+    },
+    {
+      "contentSha256": "fc2f526ca54aeaa40e81a487255327810f0fc5e10247144c211cf89b83aefa00",
+      "ownerEntityIds": [
+        "harness-skill"
+      ],
+      "path": ".agents/skills/harness-skill/SKILL.md",
+      "providers": [
+        "codex"
+      ]
+    },
+    {
+      "contentSha256": "3dafbcf46a1e4827a331f5a6b36fae94a875376c629bf680b76564bf8c913afe",
+      "ownerEntityIds": [
+        "harness-subagent"
+      ],
+      "path": ".agents/skills/harness-subagent/SKILL.md",
+      "providers": [
+        "codex"
+      ]
+    },
+    {
+      "contentSha256": "093c789aeacc1e3b6b50f43f08fd20a58ee3765ae34802add966d75353d192d1",
+      "ownerEntityIds": [
+        "npm-workflow-release"
+      ],
+      "path": ".agents/skills/npm-workflow-release/SKILL.md",
+      "providers": [
+        "codex"
+      ]
+    },
     {
       "contentSha256": "57c0139f33600c39fa6886e716237d396886799876a0bd22e8f91e73004d2070",
       "ownerEntityIds": [
         "api-docs-reviewer"
       ],
       "path": ".claude/agents/api-docs-reviewer.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
       "contentSha256": "1c5ea038abb4dd1938335b14df2a1e5ea45e5c84ab7c2dd66d99bb37f6d93e5f",
@@ -190,7 +282,9 @@
         "cli-integration-reviewer"
       ],
       "path": ".claude/agents/cli-integration-reviewer.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
       "contentSha256": "c5094aa9797c478c0428a193103bfb71c01c3f440c8240971cc6bbf4e6f89339",
@@ -198,7 +292,9 @@
         "core-logic-reviewer"
       ],
       "path": ".claude/agents/core-logic-reviewer.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
       "contentSha256": "ec0ce9adb5b4b31f8ea61a24a0f16a576d7edbad2be94f738d3b78f162e33ecc",
@@ -206,7 +302,9 @@
         "security-reviewer"
       ],
       "path": ".claude/agents/security-reviewer.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
       "contentSha256": "839f9a82cf2e53361fcc50b9c0d58701eec9885ce4f1f7108feb6a947e9c252b",
@@ -214,7 +312,9 @@
         "test-reviewer"
       ],
       "path": ".claude/agents/test-reviewer.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
       "contentSha256": "ad1e01a8644304d236d4af8094b9d29cdcb803be660e6bf3e448a308a86945af",
@@ -222,7 +322,9 @@
         "claude"
       ],
       "path": ".claude/settings.json",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
       "contentSha256": "ab97c433dd8aff83142984834ccf6543ce1d41ddbdd79566879db6c441e33d5e",
@@ -230,7 +332,9 @@
         "critical-review"
       ],
       "path": ".claude/skills/critical-review/SKILL.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
       "contentSha256": "f0e342a294795e2d681da9c33f0f6672983676e7eb022416d3216af44701e0bd",
@@ -238,23 +342,29 @@
         "harness-command"
       ],
       "path": ".claude/skills/harness-command/SKILL.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
-      "contentSha256": "2b6f1883c63e50ce6ab1db006151664f387d78215ff48e4ab4e1717790922be9",
+      "contentSha256": "09685ca6095d576950c0501a9fbb1eb7e5c5ce74041cd06708d3f44c860012c5",
       "ownerEntityIds": [
         "harness-hook"
       ],
       "path": ".claude/skills/harness-hook/SKILL.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
-      "contentSha256": "5412991e66519b6b5e1ddadcbb277298283de84076ea67d31908a6dffd81ed68",
+      "contentSha256": "f67e23ede905b09329fabaa5605b1c34e78a7c0f67e9dcb01c274fb6676aca2b",
       "ownerEntityIds": [
         "harness-mcp"
       ],
       "path": ".claude/skills/harness-mcp/SKILL.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
       "contentSha256": "4fc908c125e78dbba5a3c792f120a527f55e3aa12431792731c46a98ab1053d8",
@@ -262,31 +372,39 @@
         "harness-prompt-section"
       ],
       "path": ".claude/skills/harness-prompt-section/SKILL.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
-      "contentSha256": "13ace2cdb22ed1a552a589298b201e9c31da3fdbb4230f5e6e1996623493a6a2",
+      "contentSha256": "e00b3daba0f74c392ad5f96173f27b2a19e3eb8e734629f667200f143314ab22",
       "ownerEntityIds": [
         "harness-settings"
       ],
       "path": ".claude/skills/harness-settings/SKILL.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
-      "contentSha256": "1df4e9dee4bb64c800d0ab97b627818d9d0016cd56871daf16441a5e7b82328a",
+      "contentSha256": "fc2f526ca54aeaa40e81a487255327810f0fc5e10247144c211cf89b83aefa00",
       "ownerEntityIds": [
         "harness-skill"
       ],
       "path": ".claude/skills/harness-skill/SKILL.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
-      "contentSha256": "b51e43761513ccc66c60c7e77fa8f3e849f257ce5428382003d9cc490949af89",
+      "contentSha256": "3dafbcf46a1e4827a331f5a6b36fae94a875376c629bf680b76564bf8c913afe",
       "ownerEntityIds": [
         "harness-subagent"
       ],
       "path": ".claude/skills/harness-subagent/SKILL.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
       "contentSha256": "093c789aeacc1e3b6b50f43f08fd20a58ee3765ae34802add966d75353d192d1",
@@ -294,91 +412,59 @@
         "npm-workflow-release"
       ],
       "path": ".claude/skills/npm-workflow-release/SKILL.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     },
     {
-      "contentSha256": "2aec03424bac329c37303884a83d60f6ee87e605c4633584ad65598142fc1b7f",
+      "contentSha256": "5543ced15c0c9fb4ce2f48ea7cc943bfd5cd649ee455d887652bef58407f0732",
       "ownerEntityIds": [
-        "api-docs-reviewer",
-        "cli-integration-reviewer",
-        "core-logic-reviewer",
-        "security-reviewer",
+        "api-docs-reviewer"
+      ],
+      "path": ".codex/agents/api-docs-reviewer.toml",
+      "providers": [
+        "codex"
+      ]
+    },
+    {
+      "contentSha256": "e19bfa2025a983e58869774d11ac4d286f6738d18e77c363daad070218b1de62",
+      "ownerEntityIds": [
+        "cli-integration-reviewer"
+      ],
+      "path": ".codex/agents/cli-integration-reviewer.toml",
+      "providers": [
+        "codex"
+      ]
+    },
+    {
+      "contentSha256": "94cece0645bec476a3b2190c36f55d6309c905a8d6fe3629a29dd268618982de",
+      "ownerEntityIds": [
+        "core-logic-reviewer"
+      ],
+      "path": ".codex/agents/core-logic-reviewer.toml",
+      "providers": [
+        "codex"
+      ]
+    },
+    {
+      "contentSha256": "76b50421bdbdad3a43f12d82f733cc843d5d04eb0d5e0ddae0fdaed2b8dad904",
+      "ownerEntityIds": [
+        "security-reviewer"
+      ],
+      "path": ".codex/agents/security-reviewer.toml",
+      "providers": [
+        "codex"
+      ]
+    },
+    {
+      "contentSha256": "92a3e9950e7279ba12ccefd6d5d09510ccb107d5e46f258dee9a6fb1902017ad",
+      "ownerEntityIds": [
         "test-reviewer"
       ],
-      "path": ".codex/config.toml",
-      "provider": "codex"
-    },
-    {
-      "contentSha256": "ab97c433dd8aff83142984834ccf6543ce1d41ddbdd79566879db6c441e33d5e",
-      "ownerEntityIds": [
-        "critical-review"
-      ],
-      "path": ".codex/skills/critical-review/SKILL.md",
-      "provider": "codex"
-    },
-    {
-      "contentSha256": "f0e342a294795e2d681da9c33f0f6672983676e7eb022416d3216af44701e0bd",
-      "ownerEntityIds": [
-        "harness-command"
-      ],
-      "path": ".codex/skills/harness-command/SKILL.md",
-      "provider": "codex"
-    },
-    {
-      "contentSha256": "2b6f1883c63e50ce6ab1db006151664f387d78215ff48e4ab4e1717790922be9",
-      "ownerEntityIds": [
-        "harness-hook"
-      ],
-      "path": ".codex/skills/harness-hook/SKILL.md",
-      "provider": "codex"
-    },
-    {
-      "contentSha256": "5412991e66519b6b5e1ddadcbb277298283de84076ea67d31908a6dffd81ed68",
-      "ownerEntityIds": [
-        "harness-mcp"
-      ],
-      "path": ".codex/skills/harness-mcp/SKILL.md",
-      "provider": "codex"
-    },
-    {
-      "contentSha256": "4fc908c125e78dbba5a3c792f120a527f55e3aa12431792731c46a98ab1053d8",
-      "ownerEntityIds": [
-        "harness-prompt-section"
-      ],
-      "path": ".codex/skills/harness-prompt-section/SKILL.md",
-      "provider": "codex"
-    },
-    {
-      "contentSha256": "13ace2cdb22ed1a552a589298b201e9c31da3fdbb4230f5e6e1996623493a6a2",
-      "ownerEntityIds": [
-        "harness-settings"
-      ],
-      "path": ".codex/skills/harness-settings/SKILL.md",
-      "provider": "codex"
-    },
-    {
-      "contentSha256": "1df4e9dee4bb64c800d0ab97b627818d9d0016cd56871daf16441a5e7b82328a",
-      "ownerEntityIds": [
-        "harness-skill"
-      ],
-      "path": ".codex/skills/harness-skill/SKILL.md",
-      "provider": "codex"
-    },
-    {
-      "contentSha256": "b51e43761513ccc66c60c7e77fa8f3e849f257ce5428382003d9cc490949af89",
-      "ownerEntityIds": [
-        "harness-subagent"
-      ],
-      "path": ".codex/skills/harness-subagent/SKILL.md",
-      "provider": "codex"
-    },
-    {
-      "contentSha256": "093c789aeacc1e3b6b50f43f08fd20a58ee3765ae34802add966d75353d192d1",
-      "ownerEntityIds": [
-        "npm-workflow-release"
-      ],
-      "path": ".codex/skills/npm-workflow-release/SKILL.md",
-      "provider": "codex"
+      "path": ".codex/agents/test-reviewer.toml",
+      "providers": [
+        "codex"
+      ]
     },
     {
       "contentSha256": "57c0139f33600c39fa6886e716237d396886799876a0bd22e8f91e73004d2070",
@@ -386,7 +472,9 @@
         "api-docs-reviewer"
       ],
       "path": ".github/agents/api-docs-reviewer.agent.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
       "contentSha256": "1c5ea038abb4dd1938335b14df2a1e5ea45e5c84ab7c2dd66d99bb37f6d93e5f",
@@ -394,7 +482,9 @@
         "cli-integration-reviewer"
       ],
       "path": ".github/agents/cli-integration-reviewer.agent.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
       "contentSha256": "c5094aa9797c478c0428a193103bfb71c01c3f440c8240971cc6bbf4e6f89339",
@@ -402,7 +492,9 @@
         "core-logic-reviewer"
       ],
       "path": ".github/agents/core-logic-reviewer.agent.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
       "contentSha256": "ec0ce9adb5b4b31f8ea61a24a0f16a576d7edbad2be94f738d3b78f162e33ecc",
@@ -410,7 +502,9 @@
         "security-reviewer"
       ],
       "path": ".github/agents/security-reviewer.agent.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
       "contentSha256": "839f9a82cf2e53361fcc50b9c0d58701eec9885ce4f1f7108feb6a947e9c252b",
@@ -418,15 +512,19 @@
         "test-reviewer"
       ],
       "path": ".github/agents/test-reviewer.agent.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
-      "contentSha256": "5a7547e0eb48fad9bc2b423a9df938a2bd107742c12f6b04549d9e974fccd4c4",
+      "contentSha256": "9340149e6c3dd9dbba7755adde6e5b8c25012c0efd9c6aa60db80d93e67d8adc",
       "ownerEntityIds": [
         "system"
       ],
       "path": ".github/copilot-instructions.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
       "contentSha256": "ab97c433dd8aff83142984834ccf6543ce1d41ddbdd79566879db6c441e33d5e",
@@ -434,7 +532,9 @@
         "critical-review"
       ],
       "path": ".github/skills/critical-review/SKILL.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
       "contentSha256": "f0e342a294795e2d681da9c33f0f6672983676e7eb022416d3216af44701e0bd",
@@ -442,23 +542,29 @@
         "harness-command"
       ],
       "path": ".github/skills/harness-command/SKILL.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
-      "contentSha256": "2b6f1883c63e50ce6ab1db006151664f387d78215ff48e4ab4e1717790922be9",
+      "contentSha256": "09685ca6095d576950c0501a9fbb1eb7e5c5ce74041cd06708d3f44c860012c5",
       "ownerEntityIds": [
         "harness-hook"
       ],
       "path": ".github/skills/harness-hook/SKILL.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
-      "contentSha256": "5412991e66519b6b5e1ddadcbb277298283de84076ea67d31908a6dffd81ed68",
+      "contentSha256": "f67e23ede905b09329fabaa5605b1c34e78a7c0f67e9dcb01c274fb6676aca2b",
       "ownerEntityIds": [
         "harness-mcp"
       ],
       "path": ".github/skills/harness-mcp/SKILL.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
       "contentSha256": "4fc908c125e78dbba5a3c792f120a527f55e3aa12431792731c46a98ab1053d8",
@@ -466,31 +572,39 @@
         "harness-prompt-section"
       ],
       "path": ".github/skills/harness-prompt-section/SKILL.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
-      "contentSha256": "13ace2cdb22ed1a552a589298b201e9c31da3fdbb4230f5e6e1996623493a6a2",
+      "contentSha256": "e00b3daba0f74c392ad5f96173f27b2a19e3eb8e734629f667200f143314ab22",
       "ownerEntityIds": [
         "harness-settings"
       ],
       "path": ".github/skills/harness-settings/SKILL.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
-      "contentSha256": "1df4e9dee4bb64c800d0ab97b627818d9d0016cd56871daf16441a5e7b82328a",
+      "contentSha256": "fc2f526ca54aeaa40e81a487255327810f0fc5e10247144c211cf89b83aefa00",
       "ownerEntityIds": [
         "harness-skill"
       ],
       "path": ".github/skills/harness-skill/SKILL.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
-      "contentSha256": "b51e43761513ccc66c60c7e77fa8f3e849f257ce5428382003d9cc490949af89",
+      "contentSha256": "3dafbcf46a1e4827a331f5a6b36fae94a875376c629bf680b76564bf8c913afe",
       "ownerEntityIds": [
         "harness-subagent"
       ],
       "path": ".github/skills/harness-subagent/SKILL.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
       "contentSha256": "093c789aeacc1e3b6b50f43f08fd20a58ee3765ae34802add966d75353d192d1",
@@ -498,24 +612,30 @@
         "npm-workflow-release"
       ],
       "path": ".github/skills/npm-workflow-release/SKILL.md",
-      "provider": "copilot"
+      "providers": [
+        "copilot"
+      ]
     },
     {
-      "contentSha256": "5a7547e0eb48fad9bc2b423a9df938a2bd107742c12f6b04549d9e974fccd4c4",
+      "contentSha256": "9340149e6c3dd9dbba7755adde6e5b8c25012c0efd9c6aa60db80d93e67d8adc",
       "ownerEntityIds": [
         "system"
       ],
       "path": "AGENTS.md",
-      "provider": "codex"
+      "providers": [
+        "codex"
+      ]
     },
     {
-      "contentSha256": "5a7547e0eb48fad9bc2b423a9df938a2bd107742c12f6b04549d9e974fccd4c4",
+      "contentSha256": "9340149e6c3dd9dbba7755adde6e5b8c25012c0efd9c6aa60db80d93e67d8adc",
       "ownerEntityIds": [
         "system"
       ],
       "path": "CLAUDE.md",
-      "provider": "claude"
+      "providers": [
+        "claude"
+      ]
     }
   ],
-  "version": 1
+  "version": 2
 }

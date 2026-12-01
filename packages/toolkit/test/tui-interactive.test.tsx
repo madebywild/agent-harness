@@ -426,6 +426,75 @@ describe("journey 9 — onboarding full flow", { timeout: 15_000 }, () => {
 // ---------------------------------------------------------------------------
 // Journey 9b: Onboarding u-haul offer + precedence wiring
 // ---------------------------------------------------------------------------
+test("delegated onboarding waits for the child and retries delegate and apply independently", {
+  timeout: 15_000,
+}, async () => {
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  let retries = 0;
+  let applies = 0;
+  const { api, calls } = createMockApi((input) => {
+    if (input.command === "init")
+      return {
+        ...makeInitOutput(),
+        runtime: {
+          blockUntilExit: first.promise,
+          retry: () => {
+            retries++;
+            return second.promise;
+          },
+        },
+      };
+    if (input.command === "apply") return makeApplyOutput(++applies > 1);
+    throw new Error("Unexpected command " + input.command);
+  });
+  const instance = render(
+    <App api={api} presets={TEST_PRESETS} workspaceStatus={makeMissingStatus()} onExit={() => {}} />,
+  );
+  await waitForFrame(instance, (f) => f.includes("get started"), 5000);
+  await confirmAndWait(instance, (f) => f.includes("Step 1/4"));
+  await submitAndWait(instance, "Delegate", (f) => f.includes("provider") || f.includes("Provider"));
+  instance.stdin.write("antigravity");
+  await delay(50);
+  instance.stdin.write(KEYS.ENTER);
+  await waitForFrame(instance, () => calls.some((c) => c.command === "init"));
+  assert.equal(applies, 0);
+  first.reject(new Error("delegate unavailable"));
+  await waitForFrame(instance, (f) => f.includes("Retry the delegate"));
+  instance.stdin.write(KEYS.ENTER);
+  await waitForFrame(instance, () => retries === 1);
+  assert.equal(applies, 0);
+  second.resolve();
+  await waitForFrame(instance, (f) => f.includes("Retry apply?"));
+  assert.equal(applies, 1);
+  await confirmAndWait(instance, (f) => f.includes("Setup complete"));
+  assert.deepEqual(
+    calls.map((c) => c.command),
+    ["init", "apply", "apply"],
+  );
+});
+
+test("declining a failed onboarding apply leaves an incomplete status", { timeout: 15_000 }, async () => {
+  const onExit = mock.fn((_code: number) => {});
+  const { api } = createMockApi((input) => (input.command === "init" ? makeInitOutput() : makeApplyOutput(false)));
+  const instance = render(
+    <App api={api} presets={TEST_PRESETS} workspaceStatus={makeMissingStatus()} onExit={onExit} />,
+  );
+  await waitForFrame(instance, (f) => f.includes("get started"), 5000);
+  await confirmAndWait(instance, (f) => f.includes("Step 1/4"));
+  await confirmAndWait(instance, (f) => f.includes("Step 2/4"));
+  await confirmAndWait(instance, (f) => f.includes("Step 3/4"));
+  instance.stdin.write(KEYS.TAB);
+  await delay(50);
+  await confirmAndWait(instance, (f) => f.includes("Retry apply?"));
+  instance.stdin.write(KEYS.TAB);
+  await delay(50);
+  const menu = await confirmAndWait(instance, (f) => f.includes("Command"));
+  assertFrameContains(menu, "Onboarding stopped before completion.");
+  instance.unmount();
+  assert.equal(onExit.mock.calls[0]?.arguments[0], 1);
+});
+
 describe("journey 9b — onboarding u-haul path", { timeout: 15_000 }, () => {
   test("legacy detection adds u-haul offer and forwards precedence into init options", async () => {
     const onExit = mock.fn((_code: number) => {});

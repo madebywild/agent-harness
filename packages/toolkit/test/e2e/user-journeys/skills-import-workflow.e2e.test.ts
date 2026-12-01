@@ -10,6 +10,7 @@
  */
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -44,7 +45,7 @@ interface SkillImportMetadataJson {
   id: string;
   source: string;
   upstreamSkill: string;
-  files: Array<{ path: string }>;
+  files: Array<{ path: string; sha256: string }>;
 }
 
 async function fileExists(filePath: string): Promise<boolean> {
@@ -73,6 +74,7 @@ describe("skills import workflow journey", { timeout: 180_000 }, () => {
   let catalogRoot: string;
   const upstreamSkill = "web-design-guidelines";
   const localSkillId = "design-reviewer";
+  const binary = Buffer.from([255, 0, 192, 127]);
 
   test("phase 1 — init workspace, enable providers, and create local skill catalog", async () => {
     workspace = await mkTmpRepo();
@@ -89,6 +91,11 @@ describe("skills import workflow journey", { timeout: 180_000 }, () => {
       body: "Use semantic HTML and maintain consistent spacing rhythm.",
       referenceText: "- Verify heading hierarchy\n- Verify focus states",
     });
+
+    await fs.writeFile(path.join(catalogRoot, upstreamSkill, "icon.bin"), binary);
+    const script = path.join(catalogRoot, upstreamSkill, "check.sh");
+    await fs.writeFile(script, "#!/bin/sh\ntrue\n");
+    await fs.chmod(script, 0o755);
 
     assert.ok(await fileExists(path.join(catalogRoot, upstreamSkill, "SKILL.md")));
     assert.ok(await fileExists(path.join(catalogRoot, upstreamSkill, "references/checklist.md")));
@@ -125,6 +132,10 @@ describe("skills import workflow journey", { timeout: 180_000 }, () => {
       workspace,
       `.harness/imports/skills/${localSkillId}.json`,
     );
+    assert.equal(
+      metadata.files.find((f) => f.path === "icon.bin")?.sha256,
+      createHash("sha256").update(binary).digest("hex"),
+    );
     assert.equal(metadata.id, localSkillId);
     assert.equal(metadata.source, catalogRoot);
     assert.equal(metadata.upstreamSkill, upstreamSkill);
@@ -137,8 +148,12 @@ describe("skills import workflow journey", { timeout: 180_000 }, () => {
     const payload = JSON.parse(result.stdout) as { ok: boolean; diagnostics?: unknown[] };
     assert.equal(payload.ok, true);
 
+    for (const dir of [".harness/src/skills", ".agents/skills"]) {
+      assert.deepEqual(await fs.readFile(path.join(workspace, dir, localSkillId, "icon.bin")), binary);
+      assert.equal((await fs.stat(path.join(workspace, dir, localSkillId, "check.sh"))).mode & 0o111, 0o111);
+    }
     assert.ok(await fileExists(path.join(workspace, `.claude/skills/${localSkillId}/SKILL.md`)));
-    assert.ok(await fileExists(path.join(workspace, `.codex/skills/${localSkillId}/SKILL.md`)));
+    assert.ok(await fileExists(path.join(workspace, `.agents/skills/${localSkillId}/SKILL.md`)));
     assert.ok(await fileExists(path.join(workspace, `.github/skills/${localSkillId}/SKILL.md`)));
   });
 
@@ -170,6 +185,10 @@ describe("skills import workflow journey", { timeout: 180_000 }, () => {
   });
 
   test("phase 5 — replace import updates workspace skill content", async () => {
+    const sidecar = path.join(workspace, ".harness/src/skills", localSkillId, "OVERRIDES.codex.yaml");
+    const override = "version: 1\nenabled: false\n";
+    await fs.writeFile(sidecar, override);
+    await fs.chmod(sidecar, 0o600);
     const result = await runHarnessCli(workspace, [
       "skill",
       "import",
@@ -191,6 +210,8 @@ describe("skills import workflow journey", { timeout: 180_000 }, () => {
     const updatedSkill = await readWorkspaceText(workspace, `.harness/src/skills/${localSkillId}/SKILL.md`);
     assert.match(updatedSkill, /Design Reviewer v2/u);
     assert.match(updatedSkill, /mobile-first spacing/u);
+    assert.equal(await fs.readFile(sidecar, "utf8"), override);
+    assert.equal((await fs.stat(sidecar)).mode & 0o777, 0o600);
   });
 
   test("phase 6 — remove imported skill prunes metadata and provider outputs after apply", async () => {
@@ -200,7 +221,7 @@ describe("skills import workflow journey", { timeout: 180_000 }, () => {
     assert.equal(await fileExists(path.join(workspace, `.harness/src/skills/${localSkillId}`)), false);
     assert.equal(await fileExists(path.join(workspace, `.harness/imports/skills/${localSkillId}.json`)), false);
     assert.equal(await fileExists(path.join(workspace, `.claude/skills/${localSkillId}/SKILL.md`)), false);
-    assert.equal(await fileExists(path.join(workspace, `.codex/skills/${localSkillId}/SKILL.md`)), false);
+    assert.equal(await fileExists(path.join(workspace, `.agents/skills/${localSkillId}/SKILL.md`)), false);
     assert.equal(await fileExists(path.join(workspace, `.github/skills/${localSkillId}/SKILL.md`)), false);
   });
 });

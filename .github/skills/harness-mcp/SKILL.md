@@ -130,10 +130,7 @@ You may define as many servers as needed in one file, or split them across multi
 
 ### Remote server URLs
 
-For `sse` / `http` transport servers, write the endpoint under `url` — every supported provider (Claude Code,
-OpenAI Codex CLI, GitHub Copilot, Cursor) reads a remote server's endpoint from a field named `url`, never
-`serverUrl`. As a compatibility alias, harness accepts `serverUrl` in the source file and rewrites it to `url` in
-every rendered artifact, but new configs should use `url` directly:
+Author remote endpoints with `url`. Antigravity receives `serverUrl`; Codex and Claude receive `url`. Claude Code supports explicit SSE. Codex and Antigravity require Streamable HTTP for remote servers. Use a provider override to disable an incompatible projection.
 
 ```json
 {

@@ -1,5 +1,6 @@
 import { providerIdSchema } from "@madebywild/agent-harness-manifest";
 import { CLI_ENTITY_TYPES } from "../types.js";
+import { U_HAUL_DEFAULT_PRECEDENCE } from "../u-haul.js";
 import type { CliResolvedContext, CommandId, CommandInput, CommandOutput } from "./contracts.js";
 import { handleApply } from "./handlers/apply.js";
 import { handleBehaviorSet, handleBehaviorShow } from "./handlers/behavior.js";
@@ -171,7 +172,7 @@ export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
       },
       {
         name: "uHaulPrecedence",
-        description: `select primary provider precedence for u-haul (${providerIdSchema.options.join(", ")})`,
+        description: `select primary provider precedence for u-haul (${U_HAUL_DEFAULT_PRECEDENCE.join(", ")})`,
         takesValue: true,
       },
     ],

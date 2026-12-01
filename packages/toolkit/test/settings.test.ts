@@ -79,7 +79,7 @@ test("validate enforces settings provider ids and provider-specific source paths
   assert.ok(validation.diagnostics.some((diagnostic) => diagnostic.code === "SETTINGS_SOURCE_INVALID"));
 });
 
-test("codex merges legacy state and settings with settings precedence", async () => {
+test("codex merges legacy state and settings and diagnoses conflicting settings", async () => {
   const cwd = await mkTmpRepo();
   const engine = new HarnessEngine(cwd);
   await engine.init();
@@ -109,6 +109,13 @@ test("codex merges legacy state and settings with settings precedence", async ()
     "utf8",
   );
 
+  const conflict = await engine.apply();
+  assert.ok(conflict.diagnostics.some((d) => d.code === "SETTINGS_CONFLICT"));
+  assert.deepEqual(conflict.writtenArtifacts, []);
+  await fs.writeFile(
+    path.join(cwd, ".harness/src/settings/codex.toml"),
+    '[features]\napproval_policy = "on-request"\n',
+  );
   const result = await engine.apply();
   assert.equal(
     result.diagnostics.some((diagnostic) => diagnostic.severity === "error"),
@@ -120,8 +127,8 @@ test("codex merges legacy state and settings with settings precedence", async ()
     mcp_servers?: Record<string, { command?: string; args?: string[] }>;
     features?: { approval_policy?: string };
   };
-  assert.equal(parsed.mcp_servers?.playwright?.command, "npx");
-  assert.deepEqual(parsed.mcp_servers?.playwright?.args, ["custom.js"]);
+  assert.equal(parsed.mcp_servers?.playwright?.command, "node");
+  assert.deepEqual(parsed.mcp_servers?.playwright?.args, ["server.js"]);
   assert.equal(parsed.features?.approval_policy, "on-request");
 
   const lock = JSON.parse(await fs.readFile(path.join(cwd, ".harness/manifest.lock.json"), "utf8")) as {
@@ -132,7 +139,7 @@ test("codex merges legacy state and settings with settings precedence", async ()
   assert.deepEqual(codexConfig?.ownerEntityIds, ["codex", "playwright"]);
 });
 
-test("claude merges hook projection and settings with settings precedence", async () => {
+test("claude merges hook projection and settings and diagnoses conflicting settings", async () => {
   const cwd = await mkTmpRepo();
   const engine = new HarnessEngine(cwd);
   await engine.init();
@@ -183,6 +190,10 @@ test("claude merges hook projection and settings with settings precedence", asyn
     "utf8",
   );
 
+  const conflict = await engine.apply();
+  assert.ok(conflict.diagnostics.some((d) => d.code === "SETTINGS_CONFLICT"));
+  assert.deepEqual(conflict.writtenArtifacts, []);
+  await fs.writeFile(path.join(cwd, ".harness/src/settings/claude.json"), JSON.stringify({ theme: "team-dark" }));
   const result = await engine.apply();
   assert.equal(
     result.diagnostics.some((diagnostic) => diagnostic.severity === "error"),
@@ -195,7 +206,7 @@ test("claude merges hook projection and settings with settings precedence", asyn
     theme?: string;
   };
   assert.equal(rendered.theme, "team-dark");
-  assert.equal(rendered.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command, "echo from-settings");
+  assert.equal(rendered.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command, "echo from-hook");
 });
 
 test("copilot renders settings without changing mcp or hook outputs", async () => {

@@ -173,7 +173,7 @@ The CLI is available at `packages/toolkit/dist/cli.js`.
 | `npx harness --interactive`                                             | Force interactive mode                                                                                        |
 | `npx harness --version`                                                 | Print CLI version                                                                                             |
 | `npx harness doctor`                                                    | Report schema version health and migration blockers                                                           |
-| `npx harness migrate [--dryRun]`                                        | Upgrade schema files to latest supported version                                                              |
+| `npx harness migrate [--dry-run]`                                        | Upgrade schema files to latest supported version                                                              |
 | `npx harness provider enable <id>`                                      | Enable a provider (codex/claude/copilot/cursor)                                                               |
 | `npx harness provider disable <id>`                                     | Disable a provider                                                                                            |
 | `npx harness registry list`                                             | List configured registries                                                                                    |
@@ -215,7 +215,7 @@ Global flags:
   3. `npx harness apply`
 - If a workspace schema is newer than the installed CLI, commands fail safely with `*_VERSION_NEWER_THAN_CLI`; upgrade the CLI before proceeding.
 - `npx harness migrate` creates a backup snapshot under `.harness/.backup/<timestamp>/` and writes files atomically.
-- The legacy single `prompt` entity was replaced by composable `prompt-section` entities. A workspace that still has a `type: "prompt"` entity fails with an actionable `PROMPT_ENTITY_REMOVED` error (move `prompts/<id>.md` to `prompt-sections/<id>/SECTION.md`, rename its override sidecars, and set the entity `type` to `prompt_section`). There is no automatic migration for this break.
+- The legacy single `prompt` entity was replaced by composable `prompt-section` entities. A workspace that still has a `type: "prompt"` entity fails with an actionable `PROMPT_ENTITY_REMOVED` error (move `prompts/<id>.md` to `prompt-sections/<id>/SECTION.md`, rename its override sidecars, and set the entity `type` to `prompt_section`). This source conversion is manual. Afterward, `harness migrate` also converts the former prompt kind in the historical lock and preserves output ownership.
 
 ## Project Structure
 
@@ -270,19 +270,21 @@ Presets are bootstrap macros, not manifest entities.
 - Local presets live under `.harness/presets/<id>/`.
 - Registry presets live under `presets/<id>/` in a git registry, and may declare a top-level `extends: <parent-id>` to inherit another registry preset's `add_skill` / `add_prompt_section` operations (inherited ops apply parent-first, then the child's own — this is also the prompt-section composition order). `extends` is registry-only; a bundled or local preset that declares it is rejected.
 
-The bundled `delegate` preset seeds one shared bootstrap prompt section for Claude, Codex, Copilot, and Cursor and enables all providers. `init --delegate <provider>` uses that preset and then launches the selected agent CLI to replace the bootstrap content with the real project-specific prompt.
+The bundled `delegate` preset seeds one shared bootstrap prompt section for Claude, Codex, and Copilot. Delegated initialization also enables the explicitly selected provider. `init --delegate <provider>` uses that preset and then launches the selected agent CLI to replace the bootstrap content with the real project-specific prompt.
 
 Applying a preset materializes normal harness state such as enabled providers, prompt-section/skill/subagent sources, settings, and commands. After that, the usual `validate`, `plan`, and `apply` workflow remains unchanged.
 
 ## Generated Outputs
 
-| Entity          | Codex                                    | Claude                   | Copilot                           | Cursor                     |
-| --------------- | ---------------------------------------- | ------------------------ | --------------------------------- | -------------------------- |
-| Prompt sections | `AGENTS.md`                              | `.claude/CLAUDE.md`      | `.github/copilot-instructions.md` | —                          |
-| Skills    | `.codex/skills/`                         | `.claude/skills/`        | `.github/skills/`                 | `.cursor/skills/`          |
-| MCP       | `.codex/config.toml`                     | `.mcp.json`              | `.vscode/mcp.json`                | `.cursor/mcp.json`         |
-| Subagents | `.codex/config.toml` (merged `agents.*`) | `.claude/agents/<id>.md` | `.github/agents/<id>.agent.md`    | `.cursor/agents/<id>.md`   |
-| Hooks     | `.codex/config.toml`                     | `.claude/settings.json`  | `.github/hooks/...`               | `.cursor/hooks.json`       |
+| Entity | Codex | Claude | Copilot | Cursor | Antigravity |
+| --- | --- | --- | --- | --- | --- |
+| Instructions | `AGENTS.md` | `CLAUDE.md` | `.github/copilot-instructions.md` | — | `AGENTS.md` |
+| Skills | `.agents/skills/` | `.claude/skills/` | `.github/skills/` | `.cursor/skills/` | `.agents/skills/` |
+| MCP | `.codex/config.toml` | `.mcp.json` | `.vscode/mcp.json` | `.cursor/mcp.json` | `.agents/mcp_config.json` |
+| Subagents | `.codex/agents/*.toml` | `.claude/agents/*.md` | `.github/agents/*.agent.md` | `.cursor/agents/*.md` | `.agents/agents/*.md` |
+| Hooks | `.codex/config.toml` | `.claude/settings.json` | `.github/hooks/` | `.cursor/hooks.json` | `.agents/hooks.json` |
+
+For an existing workspace, run `harness migrate --dry-run`, `harness migrate`, `harness plan`, then `harness apply`. Migration preserves the previous output hashes. Apply writes the new paths before removing owned files. If planning reports an edited old file or an unmanaged destination, preserve the edits in source or move the file aside and rerun. Codex inherits the sandbox from its parent session. For an existing per-agent `sandbox_mode`, configure the appropriate parent sandbox, or disable that agent’s Codex projection with `enabled: false` in its Codex override. Enable Antigravity explicitly with `harness provider enable antigravity`.
 
 ## Monorepo support
 
@@ -374,6 +376,7 @@ See [docs/architecture.md](docs/architecture.md) for detailed design documentati
 - **OpenAI Codex** - AGENTS.md and .codex/ configuration
 - **Anthropic Claude Code** - CLAUDE.md and .claude/ configuration
 - **GitHub Copilot** - .github/ copilot-instructions and skills
+- **Google Antigravity CLI** - AGENTS.md and .agents/ customizations
 - **Cursor** - .cursor/ skills, agents, MCP, and hooks
 
 ## License

@@ -56,7 +56,7 @@ export function buildClaudeAdapter(skillFilesByEntityId: SkillFileIndex): Provid
           hooks.length === 0 ? {} : (JSON.parse(renderClaudeHookSettings(hooks)) as Record<string, unknown>);
         const includeSettings = settingsTargetPath === rootSettingsPath && settingsPayload;
         const mergedPayload = includeSettings
-          ? deepMergeObjects(hookPayload, settingsPayload as Record<string, unknown>)
+          ? deepMergeObjects(hookPayload, settingsPayload as Record<string, unknown>, true)
           : hookPayload;
 
         if (Object.keys(mergedPayload).length > 0) {
@@ -86,18 +86,12 @@ export function buildClaudeAdapter(skillFilesByEntityId: SkillFileIndex): Provid
         targetPath: override?.targetPath,
         defaultRelative: `.claude/agents/${input.id}.md`,
       });
-      const options = parseClaudeSubagentOptions(override);
+      if (input.name.startsWith("-") || input.name.includes(":") || input.name.length > 256)
+        throw new Error("Claude agent name must be at most 256 characters, cannot begin with '-' or contain ':'");
       return [
         {
           path: targetPath,
-          content: renderSubagentMarkdown(input, {
-            tools: options.tools,
-            model: options.model,
-            disallowedTools: options.disallowedTools,
-            permissionMode: options.permissionMode,
-            mcpServers: options.mcpServers,
-            maxTurns: options.maxTurns,
-          }),
+          content: renderSubagentMarkdown(input, parseClaudeSubagentOptions(override, input.metadata)),
           ownerEntityId: input.id,
           provider: "claude",
           format: "markdown",
@@ -132,6 +126,22 @@ function renderClaudeCommandMarkdown(input: CanonicalCommand): string {
   const frontmatterLines = [`description: ${JSON.stringify(input.description)}`];
   if (input.argumentHint) {
     frontmatterLines.push(`argument-hint: ${JSON.stringify(input.argumentHint)}`);
+  }
+  for (const key of [
+    "allowed-tools",
+    "disallowed-tools",
+    "model",
+    "context",
+    "agent",
+    "hooks",
+    "disable-model-invocation",
+    "user-invocable",
+    "effort",
+    "shell",
+    "paths",
+    "argument-names",
+  ]) {
+    if (input.metadata?.[key] !== undefined) frontmatterLines.push(key + ": " + JSON.stringify(input.metadata[key]));
   }
   const parts = ["---", ...frontmatterLines, "---"];
   if (input.body) {

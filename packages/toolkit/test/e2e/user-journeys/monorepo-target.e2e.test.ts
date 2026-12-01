@@ -123,7 +123,10 @@ describe("monorepo target journey", { timeout: 180_000 }, () => {
     // Codex nests the prompt (AGENTS.md); its config.toml is root-only.
     assert.ok(await fileExists(path.join(workspace, "AGENTS.md")), "root system prompt (codex)");
     assert.ok(await fileExists(path.join(workspace, "packages/web/AGENTS.md")), "web prompt nested (codex)");
-    assert.ok(await fileExists(path.join(workspace, ".codex/skills/api-testing/SKILL.md")), "codex skill at root");
+    assert.ok(
+      await fileExists(path.join(workspace, "packages/api/.agents/skills/api-testing/SKILL.md")),
+      "codex skill nested",
+    );
     assert.ok(await fileExists(path.join(workspace, ".codex/config.toml")), "codex config at root");
     assert.ok(!(await fileExists(path.join(workspace, "packages/web/.codex/config.toml"))), "no nested codex config");
 

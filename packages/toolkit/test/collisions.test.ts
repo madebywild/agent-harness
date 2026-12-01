@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { HarnessEngine } from "../src/engine.ts";
+import { resolveHarnessPaths } from "../src/paths.ts";
+import { recordPendingOutput } from "../src/pending-outputs.ts";
 import { validateRegistryRepo } from "../src/registry-validator.ts";
 import { mkTmpRepo } from "./helpers.ts";
 
@@ -127,4 +129,110 @@ test("MCP conflict on duplicate server IDs with different values", async () => {
 
   const result = await engine.apply();
   assert.ok(result.diagnostics.some((diagnostic) => diagnostic.code === "MCP_RENDER_FAILED"));
+});
+
+test("interrupted creation resumes only when the file is the one published by apply", async () => {
+  const root = await mkTmpRepo();
+  const engine = new HarnessEngine(root);
+  await engine.init();
+  await engine.enableProvider("codex");
+  await engine.addPromptSection("system");
+  const source = path.join(root, ".harness/src/prompt-sections/system/SECTION.md");
+  await fs.writeFile(source, "Rules\n");
+  const dest = path.join(root, "AGENTS.md");
+  const paths = resolveHarnessPaths(root);
+  await fs.writeFile(dest, "Rules\n");
+  const other = path.join(root, "other");
+  await fs.writeFile(other, "Rules\n");
+  await recordPendingOutput(paths, "AGENTS.md", Buffer.from("Rules\n"), other);
+  assert.ok((await engine.plan()).diagnostics.some((d) => d.code === "OUTPUT_COLLISION_UNMANAGED"));
+  await recordPendingOutput(paths, "AGENTS.md", Buffer.from("Rules\n"), dest);
+  const note = path.join(root, ".harness/.pending-outputs/notes.txt");
+  await fs.writeFile(note, "keep");
+  const resumed = await engine.apply();
+  assert.equal(await fs.readFile(note, "utf8"), "keep");
+  assert.ok(!resumed.diagnostics.some((d) => d.severity === "error"));
+  assert.equal(resumed.operations.find((op) => op.path === "AGENTS.md")?.type, "noop");
+  assert.deepEqual(resumed.nextLock.outputs[0]?.providers, ["codex"]);
+});
+
+test("an index entry alone cannot authorize an overwrite", async () => {
+  const root = await mkTmpRepo();
+  const engine = new HarnessEngine(root);
+  await engine.init();
+  await engine.enableProvider("codex");
+  await engine.addPromptSection("system");
+  const dest = path.join(root, "AGENTS.md");
+  await fs.writeFile(dest, "user instructions");
+  const index = resolveHarnessPaths(root).managedIndexFile;
+  const state = JSON.parse(await fs.readFile(index, "utf8"));
+  await fs.writeFile(index, JSON.stringify({ ...state, managedOutputPaths: ["AGENTS.md"] }));
+  const result = await engine.apply();
+  assert.ok(result.diagnostics.some((d) => d.code === "OUTPUT_COLLISION_UNMANAGED"));
+  assert.equal(await fs.readFile(dest, "utf8"), "user instructions");
+});
+
+test("concurrent applies plan against the last committed output and keep edited shared files", async () => {
+  const root = await mkTmpRepo();
+  const engine = new HarnessEngine(root);
+  await engine.init();
+  await engine.enableProvider("codex");
+  await engine.enableProvider("antigravity");
+  await engine.addPromptSection("system");
+  const results = await Promise.all([engine.apply(), new HarnessEngine(root).apply()]);
+  assert.ok(results.every((r) => r.diagnostics.length === 0));
+  assert.equal(results.flatMap((r) => r.writtenArtifacts).length, 1);
+  const dest = path.join(root, "AGENTS.md");
+  await fs.writeFile(dest, "user edits");
+  await engine.disableProvider("antigravity");
+  const changed = await engine.apply();
+  assert.ok(changed.diagnostics.some((d) => d.code === "STALE_OUTPUT_MODIFIED"));
+  assert.equal(await fs.readFile(dest, "utf8"), "user edits");
+});
+
+test("an interrupted managed update can be pruned after its source is disabled", async () => {
+  const root = await mkTmpRepo();
+  const engine = new HarnessEngine(root);
+  await engine.init();
+  await engine.enableProvider("codex");
+  await engine.addPromptSection("system");
+  await engine.apply();
+  const dest = path.join(root, "AGENTS.md");
+  const bytes = Buffer.from("updated by interrupted apply");
+  await fs.writeFile(dest, bytes);
+  await recordPendingOutput(resolveHarnessPaths(root), "AGENTS.md", bytes, dest);
+  await engine.disableProvider("codex");
+  const resumed = await engine.apply();
+  assert.deepEqual(resumed.prunedArtifacts, ["AGENTS.md"]);
+  await assert.rejects(fs.stat(dest), { code: "ENOENT" });
+});
+
+test("an output override cannot create provider artifacts in harness metadata", async () => {
+  const root = await mkTmpRepo();
+  const engine = new HarnessEngine(root);
+  await engine.init();
+  await engine.addPromptSection("system");
+  await engine.enableProvider("codex");
+  const override = path.join(root, ".harness/src/prompt-sections/system/OVERRIDES.codex.yaml");
+  await fs.writeFile(override, "version: 1\ntargetPath: .harness/generated.md\n");
+  const result = await engine.apply();
+  assert.ok(result.diagnostics.some((d) => d.code === "OUTPUT_PATH_RESERVED"));
+  await assert.rejects(fs.stat(path.join(root, ".harness/generated.md")), { code: "ENOENT" });
+});
+
+test("apply preserves conflicting local and canonical edits to a retained output", async () => {
+  const root = await mkTmpRepo();
+  const engine = new HarnessEngine(root);
+  await engine.init();
+  await engine.addPromptSection("system");
+  await engine.enableProvider("codex");
+  await engine.apply();
+  const dest = path.join(root, "AGENTS.md");
+  await fs.writeFile(dest, "Local change\n");
+  await fs.writeFile(path.join(root, ".harness/src/prompt-sections/system/SECTION.md"), "Source change\n");
+  const conflict = await engine.apply();
+  assert.ok(conflict.diagnostics.some((d) => d.code === "STALE_OUTPUT_MODIFIED"));
+  assert.equal(await fs.readFile(dest, "utf8"), "Local change\n");
+  await fs.writeFile(dest, "Source change\n");
+  assert.deepEqual((await engine.apply()).diagnostics, []);
 });

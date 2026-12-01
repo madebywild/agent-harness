@@ -11,9 +11,14 @@ test("detectLegacyAssets identifies default legacy paths", async () => {
   await fs.mkdir(path.join(cwd, ".claude/skills/reviewer"), { recursive: true });
   await fs.writeFile(path.join(cwd, ".claude/skills/reviewer/SKILL.md"), "# reviewer\n", "utf8");
 
+  await fs.mkdir(path.join(cwd, ".agents/mcp_config.json"), { recursive: true });
+  await fs.mkdir(path.join(cwd, ".mcp.json"));
+
   const detected = await detectLegacyAssets(cwd);
 
   assert.equal(detected.hasLegacyAssets, true);
+  assert.ok(!detected.paths.includes(".mcp.json"));
+  assert.ok(!detected.paths.includes(".agents/mcp_config.json"));
   assert.ok(detected.paths.includes("AGENTS.md"));
   assert.ok(detected.paths.includes(".claude/skills"));
   assert.deepEqual(detected.providers, ["claude", "codex"]);
@@ -105,10 +110,10 @@ test("runUHaulInitFlow imports all entity families, deletes legacy paths, enable
   assert.ok(summary.apply.operations >= 0);
 
   assert.deepEqual(summary.deletedLegacyPaths, [
-    ".claude/agents",
-    ".claude/commands",
+    ".claude/agents/planner.md",
+    ".claude/commands/fix.md",
     ".claude/settings.json",
-    ".claude/skills",
+    ".claude/skills/reviewer/SKILL.md",
     ".mcp.json",
     ".vscode/settings.json",
     "AGENTS.md",
@@ -205,6 +210,11 @@ test("runUHaulInitFlow imports standalone Codex hooks.json", async () => {
     "utf8",
   );
 
+  await assert.rejects(runUHaulInitFlow({ cwd, force: false }), /unsupported hook fields/u);
+  const file = path.join(cwd, ".codex/hooks.json");
+  const original = JSON.parse(await fs.readFile(file, "utf8"));
+  assert.equal(original.hooks.PermissionRequest[0].hooks.pop().type, "prompt");
+  await fs.writeFile(file, JSON.stringify(original));
   const summary = await runUHaulInitFlow({ cwd, force: false });
 
   assert.equal(summary.detected.hook, 1);
@@ -221,7 +231,7 @@ test("runUHaulInitFlow imports standalone Codex hooks.json", async () => {
   assert.equal(canonicalHook.events?.permission_request?.[0]?.statusMessage, "Checking approval request");
 });
 
-test("runUHaulInitFlow drops Codex matchers for events that ignore them", async () => {
+test("runUHaulInitFlow preserves original files when an event cannot represent its matcher", async () => {
   const cwd = await mkTmpRepo();
   await initGitRepo(cwd);
 
@@ -250,22 +260,8 @@ test("runUHaulInitFlow drops Codex matchers for events that ignore them", async 
     "utf8",
   );
 
-  const summary = await runUHaulInitFlow({ cwd, force: false });
-
-  assert.equal(summary.detected.hook, 1);
-  assert.equal(summary.imported.hook, 1);
-
-  const canonicalHook = JSON.parse(
-    await fs.readFile(path.join(cwd, ".harness/src/hooks/prompt_submit.json"), "utf8"),
-  ) as {
-    events?: { prompt_submit?: Array<{ command?: string; matcher?: string }> };
-  };
-  assert.equal(canonicalHook.events?.prompt_submit?.[0]?.command, "python3 scripts/prompt.py");
-  assert.equal(canonicalHook.events?.prompt_submit?.[0]?.matcher, undefined);
-
-  const rendered = await fs.readFile(path.join(cwd, ".codex/config.toml"), "utf8");
-  assert.match(rendered, /UserPromptSubmit/u);
-  assert.doesNotMatch(rendered, /ignored-by-codex/u);
+  await assert.rejects(runUHaulInitFlow({ cwd, force: false }), /unsupported hook group or matcher/u);
+  assert.match(await fs.readFile(path.join(cwd, ".codex/hooks.json"), "utf8"), /ignored-by-codex/u);
 });
 
 test("runUHaulInitFlow resolves prompt conflicts by default precedence and supports precedence override", async () => {
@@ -426,33 +422,66 @@ test("runUHaulInitFlow rejects deletion of symlinked paths outside workspace", a
   await fs.mkdir(path.join(cwd, ".claude"), { recursive: true });
   await fs.symlink(outsideSkillDir, path.join(cwd, ".claude/skills"));
 
-  await assert.rejects(() => runUHaulInitFlow({ cwd, force: false }), /U_HAUL_SYMLINK_ESCAPE/u);
+  await assert.rejects(() => runUHaulInitFlow({ cwd, force: false }), /symlink/u);
 
   // Outside directory should be untouched
   await assert.doesNotReject(async () => fs.stat(outsideSkillDir));
 });
 
-test("runUHaulInitFlow attempts git restore when apply throws", async () => {
+test("import rolls back earlier moves when a native file changes after discovery", async () => {
+  const cwd = await mkTmpRepo();
+  for (const file of ["AGENTS.md", "CLAUDE.md"]) await fs.writeFile(path.join(cwd, file), "Original\n");
+  const execFile: NonNullable<Parameters<typeof runUHaulInitFlow>[1]>["execFile"] = async (_file, args) => {
+    if (args.includes("--is-inside-work-tree")) await fs.writeFile(path.join(cwd, "CLAUDE.md"), "Concurrent edit\n");
+    return { stdout: "true\n", stderr: "" };
+  };
+  await assert.rejects(runUHaulInitFlow({ cwd, force: false }, { execFile }), /Import source changed/u);
+  assert.equal(await fs.readFile(path.join(cwd, "AGENTS.md"), "utf8"), "Original\n");
+  assert.equal(await fs.readFile(path.join(cwd, "CLAUDE.md"), "utf8"), "Concurrent edit\n");
+  await assert.rejects(fs.stat(path.join(cwd, ".harness")), { code: "ENOENT" });
+});
+
+test("forced import restores a pre-existing workspace and native files after partial publication, then retries", async (t) => {
   const cwd = await mkTmpRepo();
   await initGitRepo(cwd);
-  await fs.writeFile(path.join(cwd, "AGENTS.md"), "Prompt\n", "utf8");
+  const oldWorkspace = path.join(cwd, ".harness");
+  await fs.mkdir(oldWorkspace);
+  await fs.writeFile(path.join(oldWorkspace, "marker"), "prior workspace");
+  for (const file of ["AGENTS.md", "CLAUDE.md"]) await fs.writeFile(path.join(cwd, file), file + "\n");
+  const link = fs.link.bind(fs);
+  let publications = 0;
+  const fault = t.mock.method(fs, "link", async (src: string, dest: string) => {
+    if (path.dirname(dest) === cwd && path.dirname(path.dirname(src)) === cwd && ++publications === 2)
+      throw new Error("Injected file publication failure");
+    return link(src, dest);
+  });
+  await assert.rejects(runUHaulInitFlow({ cwd, force: true }), /Injected file publication failure/u);
+  fault.mock.restore();
+  assert.equal(publications, 2);
+  assert.deepEqual(await fs.readdir(oldWorkspace), ["marker"]);
+  for (const file of ["AGENTS.md", "CLAUDE.md"])
+    assert.equal(await fs.readFile(path.join(cwd, file), "utf8"), file + "\n");
+  const retry = await runUHaulInitFlow({ cwd, force: true });
+  assert.equal(retry.apply.errorDiagnostics, 0);
+  assert.equal(await fs.readFile(path.join(oldWorkspace, ".backup/import/.harness/marker"), "utf8"), "prior workspace");
+});
 
-  // Track execFile calls to verify git checkout restore is attempted on failure
-  const calls: Array<{ file: string; args: readonly string[] }> = [];
-  const mockExecFile: Parameters<typeof runUHaulInitFlow>[1]["execFile"] = async (file, args) => {
-    calls.push({ file, args });
-    // Pass through git safety gate calls
-    if (args.includes("--version")) return { stdout: "git version 2.40.0\n", stderr: "" };
-    if (args.includes("--is-inside-work-tree")) return { stdout: "true\n", stderr: "" };
-    // Pass through git checkout restore call
-    if (args.includes("checkout")) return { stdout: "", stderr: "" };
-    return { stdout: "", stderr: "" };
-  };
-
-  // Run successfully to verify the restore mechanism is wired up
-  const summary = await runUHaulInitFlow({ cwd, force: false }, { execFile: mockExecFile });
-  assert.equal(summary.noOp, false);
-  assert.equal(summary.detected["prompt-section"], 1);
+test("native commands reject unsupported fields and data formats before retirement", async () => {
+  const cwd = await mkTmpRepo();
+  await initGitRepo(cwd);
+  const commands = path.join(cwd, ".claude/commands");
+  await fs.mkdir(commands, { recursive: true });
+  const command = path.join(commands, "review.md");
+  const tagged = "---javascript\nlabel\n---\nBody\n";
+  await fs.writeFile(command, tagged);
+  await assert.rejects(runUHaulInitFlow({ cwd, force: false }), /Frontmatter must use YAML/u);
+  assert.equal(await fs.readFile(command, "utf8"), tagged);
+  const unsupported = "---\ndescription: Check\nunsupported-native-field: maintain\n---\nBody\n";
+  await fs.writeFile(command, unsupported);
+  const result = await runUHaulInitFlow({ cwd, force: false });
+  assert.equal(result.diagnostics?.[0]?.code, "U_HAUL_COMMAND_FIELDS_UNSUPPORTED");
+  assert.equal(await fs.readFile(command, "utf8"), unsupported);
+  await assert.rejects(fs.stat(path.join(cwd, ".harness")), { code: "ENOENT" });
 });
 
 test("runUHaulInitFlow returns no-op summary when no legacy assets are present", async () => {

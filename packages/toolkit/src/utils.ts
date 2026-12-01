@@ -1,9 +1,10 @@
 import crypto from "node:crypto";
+import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-export function sha256(value: string): string {
-  return crypto.createHash("sha256").update(value, "utf8").digest("hex");
+export function sha256(value: string | Buffer): string {
+  return crypto.createHash("sha256").update(value).digest("hex");
 }
 
 export function normalizeRelativePath(input: string): string {
@@ -54,6 +55,34 @@ function sortJsonValue(value: unknown): unknown {
   return value;
 }
 
+// Validate each component before traversing a workspace-relative path.
+export async function workspacePathStat(root: string, relative: string) {
+  let current = root;
+  try {
+    let stat: Stats | undefined;
+    for (const segment of normalizeRelativePath(relative).split("/")) {
+      current = path.join(current, segment);
+      stat = await fs.lstat(current);
+      if (stat.isSymbolicLink()) throw new Error("Workspace path crosses a symlink: " + relative);
+    }
+    return stat;
+  } catch (error) {
+    if (isNotFoundError(error)) return undefined;
+    throw error;
+  }
+}
+
+export async function readOutput(root: string, relative: string): Promise<Buffer | null> {
+  const stat = await workspacePathStat(root, relative);
+  if (!stat) return null;
+  if (!stat.isFile()) throw new Error("Output is not a regular file: " + relative);
+  return fs.readFile(path.join(root, normalizeRelativePath(relative)));
+}
+
+export function isTextFile(bytes: Buffer): boolean {
+  return !bytes.includes(0) && Buffer.from(bytes.toString("utf8")).equals(bytes);
+}
+
 export async function readTextIfExists(filePath: string): Promise<string | null> {
   try {
     return await fs.readFile(filePath, "utf8");
@@ -81,7 +110,12 @@ export async function ensureParentDir(filePath: string): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
 }
 
-export async function writeFileAtomic(absPath: string, content: string): Promise<void> {
+export async function writeFileAtomic(
+  absPath: string,
+  content: string | Buffer,
+  exclusive = false,
+  beforePublish?: (temp: string) => Promise<void>,
+): Promise<void> {
   await ensureParentDir(absPath);
 
   const tempPath = path.join(
@@ -89,10 +123,34 @@ export async function writeFileAtomic(absPath: string, content: string): Promise
     `.${path.basename(absPath)}.${process.pid}.${crypto.randomUUID()}.tmp`,
   );
 
-  await fs.writeFile(tempPath, content, "utf8");
-
+  const handle = await fs.open(tempPath, "wx", 0o600);
   try {
-    await fs.rename(tempPath, absPath);
+    try {
+      await handle.writeFile(content);
+    } finally {
+      await handle.close();
+    }
+    if (beforePublish) {
+      await beforePublish(tempPath);
+    } else {
+      let mode = 0o666 & ~process.umask();
+      if (!exclusive) {
+        try {
+          const prior = await fs.lstat(absPath);
+          if (!prior.isFile()) throw new Error("Cannot replace a non-regular file: " + absPath);
+          mode = prior.mode & 0o777;
+        } catch (error) {
+          if (!isNotFoundError(error)) throw error;
+        }
+      }
+      await fs.chmod(tempPath, mode);
+    }
+    if (exclusive) {
+      await fs.link(tempPath, absPath);
+      await fs.unlink(tempPath);
+    } else {
+      await fs.rename(tempPath, absPath);
+    }
   } catch (error) {
     await fs.rm(tempPath, { force: true }).catch(() => {
       // best effort cleanup for failed atomic writes
@@ -149,6 +207,7 @@ export function deepEqual(left: unknown, right: unknown): boolean {
 export function deepMergeObjects(
   base: Record<string, unknown>,
   overlay: Record<string, unknown>,
+  rejectConflicts = false,
 ): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   const keys = uniqSorted([...Object.keys(base), ...Object.keys(overlay)]);
@@ -161,8 +220,10 @@ export function deepMergeObjects(
 
     if (hasBase && hasOverlay) {
       if (isPlainRecord(baseValue) && isPlainRecord(overlayValue)) {
-        result[key] = deepMergeObjects(baseValue, overlayValue);
+        result[key] = deepMergeObjects(baseValue, overlayValue, rejectConflicts);
       } else {
+        if (rejectConflicts && !deepEqual(baseValue, overlayValue))
+          throw new Error("SETTINGS_CONFLICT: provider settings replace generated field " + key);
         result[key] = cloneMergeValue(overlayValue);
       }
       continue;

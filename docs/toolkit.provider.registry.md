@@ -12,6 +12,7 @@ Registers builtin provider adapter builders.
 
 Returns a `Record<ProviderId, ProviderAdapter>` with entries for:
 
+- `antigravity`
 - `codex`
 - `claude`
 - `copilot`

@@ -5,7 +5,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import * as TOML from "@iarna/toml";
 import { providerIdSchema } from "@madebywild/agent-harness-manifest";
-import matter from "gray-matter";
 import { parseCanonicalCommandDocument } from "./commands.js";
 import {
   addCommandEntity,
@@ -16,22 +15,35 @@ import {
   addSkillEntity,
   addSubagentEntity,
 } from "./engine/entities.js";
-import { validateEntityId } from "./engine/utils.js";
+import { isSkillOverrideFile, validateEntityId } from "./engine/utils.js";
 import { HarnessEngine } from "./engine.js";
+import { parseFrontmatter } from "./frontmatter.js";
 import { parseCanonicalHookDocument } from "./hooks.js";
+import { defaultPromptSectionOverridePath, defaultSubagentOverridePath } from "./paths.js";
 import { getHookEventCapability, nativeToCanonicalHookEvent } from "./provider-adapters/hook-capabilities.js";
-import { renderSubagentMarkdown } from "./provider-adapters/subagents.js";
+import { codexAgentOptions, renderSubagentMarkdown } from "./provider-adapters/subagents.js";
 import { listFilesRecursively } from "./repository.js";
-import type { ApplyResult, CanonicalHookEvent, CanonicalSubagent, CliEntityType, ProviderId } from "./types.js";
+import type {
+  ApplyResult,
+  CanonicalHookEvent,
+  CanonicalSubagent,
+  CliEntityType,
+  ProviderId,
+  ProviderOverride,
+} from "./types.js";
 import {
   deepEqual,
+  ensureParentDir,
   exists,
+  isNotFoundError,
+  isTextFile,
   normalizeRelativePath,
   parseJsonAsRecord,
   parseTomlAsRecord,
-  readTextIfExists,
+  readOutput,
   sha256,
   withSingleTrailingNewline,
+  workspacePathStat,
 } from "./utils.js";
 
 const execFileAsync = promisify(nodeExecFile);
@@ -44,7 +56,12 @@ const DEFAULT_EXEC_FILE_RUNNER: ExecFileRunner = async (file, args, options) => 
   };
 };
 
-export const U_HAUL_DEFAULT_PRECEDENCE = ["claude", "codex", "copilot"] as const satisfies readonly ProviderId[];
+export const U_HAUL_DEFAULT_PRECEDENCE = [
+  "claude",
+  "codex",
+  "copilot",
+  "antigravity",
+] as const satisfies readonly ProviderId[];
 
 const U_HAUL_TYPE_ORDER: readonly CliEntityType[] = [
   "prompt-section",
@@ -90,6 +107,7 @@ export interface UHaulApplySummary {
 }
 
 export interface UHaulSummary {
+  diagnostics?: ApplyResult["diagnostics"];
   noOp: boolean;
   precedence: ProviderId[];
   detected: UHaulEntityCounts;
@@ -137,7 +155,7 @@ interface PromptCandidate extends CandidateBase {
 
 interface SkillCandidate extends CandidateBase {
   type: "skill";
-  files: Array<{ path: string; content: string; encoding?: "utf8" | "base64" }>;
+  files: Array<{ path: string; content: string; mode?: number; encoding?: "utf8" | "base64" }>;
 }
 
 interface MappedMcpCandidate extends CandidateBase {
@@ -146,6 +164,7 @@ interface MappedMcpCandidate extends CandidateBase {
 }
 
 interface SubagentCandidate extends CandidateBase {
+  overridesByProvider: Partial<Record<ProviderId, Pick<ProviderOverride, "options" | "targetPath">>>;
   type: "subagent";
   sourceText: string;
 }
@@ -179,9 +198,11 @@ type UHaulCandidate =
 type SelectedCandidate = UHaulCandidate & { assignedId: string };
 
 interface CandidateCollection {
+  sharedProvider: "antigravity" | "codex";
   cwd: string;
   candidates: UHaulCandidate[];
   deletionPaths: Set<string>;
+  fingerprints: Map<string, string>;
   parseErrors: string[];
 }
 
@@ -190,6 +211,7 @@ interface UHaulPlan {
   detected: UHaulEntityCounts;
   imported: UHaulEntityCounts;
   deletionPaths: string[];
+  fingerprints: ReadonlyMap<string, string>;
   autoEnabledProviders: ProviderId[];
   precedenceDrops: UHaulPrecedenceDrop[];
   collisionRemaps: UHaulCollisionRemap[];
@@ -219,8 +241,31 @@ export async function detectLegacyAssets(cwd: string): Promise<LegacyAssetsDetec
     providers.add(provider);
   };
 
+  const sharedProvider = await chooseSharedProvider(cwd);
   const legacyChecks: Array<{ provider: ProviderId; legacyPath: string; check: Promise<boolean> }> = [
-    { provider: "codex", legacyPath: "AGENTS.md", check: pathExists(cwd, "AGENTS.md") },
+    {
+      provider: sharedProvider,
+      legacyPath: ".agents/skills",
+      check: directoryHasMatchingFiles(cwd, ".agents/skills", (_, file) => file.endsWith("/SKILL.md")),
+    },
+    {
+      provider: "codex",
+      legacyPath: ".codex/agents",
+      check: directoryHasMatchingFiles(cwd, ".codex/agents", (_, file) => file.endsWith(".toml")),
+    },
+    ...[
+      "GEMINI.md",
+      ".agents/GEMINI.md",
+      ".agents/hooks.json",
+      ".agents/mcp_config.json",
+      ".gemini/config.json",
+      ".agents/agents",
+    ].map((legacyPath) => ({
+      provider: "antigravity" as const,
+      legacyPath,
+      check: pathExists(cwd, legacyPath),
+    })),
+    { provider: sharedProvider, legacyPath: "AGENTS.md", check: pathExists(cwd, "AGENTS.md") },
     { provider: "claude", legacyPath: "CLAUDE.md", check: pathExists(cwd, "CLAUDE.md") },
     {
       provider: "copilot",
@@ -319,38 +364,180 @@ export async function runUHaulInitFlow(
     await assertGitSafetyGate(input.cwd, dependencies?.execFile ?? DEFAULT_EXEC_FILE_RUNNER);
   }
 
-  const engine = new HarnessEngine(input.cwd);
-  await engine.init({ force: input.force });
-
-  for (const candidate of plan.selectedCandidates) {
-    await importCandidate(input.cwd, candidate);
-  }
-
-  for (const provider of plan.autoEnabledProviders) {
-    await engine.enableProvider(provider);
-  }
-
-  const realCwd = await fs.realpath(input.cwd);
-  for (const legacyPath of plan.deletionPaths) {
-    const targetAbs = path.join(input.cwd, legacyPath);
-    const realTarget = await fs.realpath(targetAbs).catch(() => null);
-    if (realTarget === null) continue;
-    if (realTarget !== realCwd && !realTarget.startsWith(realCwd + path.sep)) {
-      throw new Error(
-        `U_HAUL_SYMLINK_ESCAPE: refusing to delete '${legacyPath}' because its real path '${realTarget}' is outside the workspace`,
-      );
-    }
-    await fs.rm(targetAbs, { recursive: true, force: true });
-  }
-
+  const targetWorkspace = path.join(input.cwd, ".harness");
+  const workspaceStat = await fs.lstat(targetWorkspace, { bigint: true }).catch((error: unknown) => {
+    if (isNotFoundError(error)) return undefined;
+    throw error;
+  });
+  if (workspaceStat && !workspaceStat.isDirectory()) throw new Error("Existing .harness must be a regular directory");
+  if (workspaceStat && !input.force)
+    throw new Error("Harness workspace already exists at '.harness'. Use --force to overwrite.");
+  const scratch = await fs.mkdtemp(path.join(input.cwd, ".harness-import-"));
+  const backup = path.join(scratch, "originals");
+  const moved: string[] = [];
+  const published: string[] = [];
+  const publishedHashes = new Map<string, string>();
+  let preserveScratch = false;
+  let workspaceMoved = false;
   let applyResult: ApplyResult;
   try {
+    await fs.writeFile(path.join(scratch, ".gitignore"), "*\n");
+    const engine = new HarnessEngine(scratch);
+    await engine.init();
+    // Canonical copies may contain values that were readable only through a private parent directory.
+    await fs.chmod(path.join(scratch, ".harness"), workspaceStat ? Number(workspaceStat.mode & 0o777n) : 0o700);
+    const env = await readOutput(input.cwd, ".env.harness");
+    if (env) await fs.writeFile(path.join(scratch, ".env.harness"), env, { mode: 0o600 });
+    for (const candidate of plan.selectedCandidates) await importCandidate(scratch, candidate);
+    for (const provider of plan.autoEnabledProviders) await engine.enableProvider(provider);
     applyResult = await engine.apply();
+    applyResult.diagnostics = applyResult.diagnostics.map((d) =>
+      d.code === "SUBAGENT_OPTIONS_UNKNOWN" ? { ...d, severity: "error" } : d,
+    );
+    if (!applyResult.diagnostics.some((diagnostic) => diagnostic.severity === "error")) {
+      for (const candidate of plan.selectedCandidates) {
+        if (candidate.type !== "command") continue;
+        const artifact = applyResult.nextLock.outputs.find(
+          (output) =>
+            output.providers.includes(candidate.provider) && output.ownerEntityIds.includes(candidate.assignedId),
+        );
+        if (!artifact) throw new Error("Missing rendered command for " + candidate.sourcePath);
+        const generated = parseFrontmatter(await fs.readFile(path.join(scratch, artifact.path), "utf8")).data;
+        const missing = Object.keys(parseFrontmatter(candidate.sourceText).data).filter(
+          (key) => !Object.hasOwn(generated, key),
+        );
+        if (missing.length)
+          applyResult.diagnostics.push({
+            code: "U_HAUL_COMMAND_FIELDS_UNSUPPORTED",
+            severity: "error",
+            path: candidate.sourcePath,
+            message: "Unsupported command fields: " + missing.join(", "),
+          });
+      }
+    }
+
+    const imported = new Set(plan.deletionPaths);
+    for (const output of applyResult.writtenArtifacts) {
+      if (imported.has(output)) continue;
+      let message: string;
+      try {
+        if (!(await workspacePathStat(input.cwd, output))) continue;
+        message = `Import would replace an unmanaged path at ${output}`;
+      } catch (error) {
+        // A non-directory ancestor or a symlink also occupies the destination.
+        if (!isBlockedWorkspacePath(error)) throw error;
+        message = error.message;
+      }
+      applyResult.diagnostics.push({ code: "OUTPUT_COLLISION_UNMANAGED", severity: "error", path: output, message });
+    }
+    const errors = applyResult.diagnostics.filter((d) => d.severity === "error");
+    if (errors.length)
+      return {
+        noOp: false,
+        precedence,
+        detected: plan.detected,
+        imported: emptyCounts(),
+        autoEnabledProviders: [],
+        deletedLegacyPaths: [],
+        precedenceDrops: plan.precedenceDrops,
+        collisionRemaps: plan.collisionRemaps,
+        apply: { ...summarizeApplyResult(applyResult), writtenArtifacts: 0, prunedArtifacts: 0 },
+        diagnostics: errors,
+      };
+
+    for (const output of applyResult.nextLock.outputs) publishedHashes.set(output.path, output.contentSha256);
+    for (const file of plan.deletionPaths) {
+      const current = await readOutput(input.cwd, file);
+      if (!current || (await nativeFingerprint(input.cwd, file, current)) !== plan.fingerprints.get(file)) {
+        throw new Error("Import source changed during planning: " + file);
+      }
+      const saved = path.join(backup, file);
+      await ensureParentDir(saved);
+      await fs.rename(path.join(input.cwd, file), saved);
+      moved.push(file);
+      const captured = await readOutput(backup, file);
+      if (!captured || (await nativeFingerprint(backup, file, captured)) !== plan.fingerprints.get(file))
+        throw new Error("Import source changed during publication: " + file);
+    }
+    if (workspaceStat) {
+      const current = await fs.lstat(targetWorkspace, { bigint: true });
+      if (current.ino !== workspaceStat.ino || current.dev !== workspaceStat.dev)
+        throw new Error("Workspace changed during import");
+      await fs.mkdir(backup, { recursive: true });
+      await fs.rename(targetWorkspace, path.join(backup, ".harness"));
+      workspaceMoved = true;
+    }
+    for (const file of applyResult.writtenArtifacts) {
+      const dest = path.join(input.cwd, file);
+      if (await workspacePathStat(input.cwd, file)) throw new Error("OUTPUT_COLLISION_UNMANAGED: " + file);
+      await ensureParentDir(dest);
+      const staged = path.join(scratch, file);
+      if (imported.has(file)) await fs.chmod(staged, (await fs.stat(path.join(backup, file))).mode & 0o777);
+      await fs.link(staged, dest);
+      published.push(file);
+    }
+    if (moved.length || workspaceMoved) {
+      const saved = path.join(scratch, ".harness", ".backup", "import");
+      await fs.mkdir(path.dirname(saved), { recursive: true, mode: 0o700 });
+      await fs.writeFile(path.join(path.dirname(saved), ".gitignore"), "*\n");
+      await fs.rename(backup, saved);
+      try {
+        await fs.rename(path.join(scratch, ".harness"), targetWorkspace);
+      } catch (error) {
+        await fs.rename(saved, backup);
+        throw error;
+      }
+    } else {
+      await fs.rename(path.join(scratch, ".harness"), targetWorkspace);
+    }
   } catch (error) {
-    // Restore deleted legacy files from git so the user doesn't lose pre-migration state
-    const execFileRunner = dependencies?.execFile ?? DEFAULT_EXEC_FILE_RUNNER;
-    await execFileRunner("git", ["checkout", "--", ...plan.deletionPaths], { cwd: input.cwd }).catch(() => {});
+    preserveScratch = true;
+    const conflicts: string[] = [];
+    for (const file of published.reverse()) {
+      try {
+        const current = await readOutput(input.cwd, file);
+        if (!current) continue;
+        const dest = path.join(input.cwd, file);
+        const [live, staged] = await Promise.all([
+          fs.lstat(dest, { bigint: true }),
+          fs.stat(path.join(scratch, file), { bigint: true }),
+        ]);
+        if (live.dev !== staged.dev || live.ino !== staged.ino || sha256(current) !== publishedHashes.get(file))
+          throw new Error("Published file changed");
+        await fs.unlink(dest);
+      } catch {
+        conflicts.push(file);
+      }
+    }
+    if (workspaceMoved) {
+      try {
+        if (await exists(targetWorkspace)) throw new Error("Workspace replaced");
+        await fs.rename(path.join(backup, ".harness"), targetWorkspace);
+      } catch {
+        conflicts.push(".harness");
+      }
+    }
+    for (const file of moved.reverse()) {
+      try {
+        // Exclusive restoration protects files created by another writer during rollback.
+        await readOutput(input.cwd, file);
+        await fs.link(path.join(backup, file), path.join(input.cwd, file));
+      } catch {
+        conflicts.push(file);
+      }
+    }
+    if (conflicts.length)
+      throw new Error(
+        "Import failed and rollback could not restore " +
+          [...new Set(conflicts)].join(", ") +
+          ". Recovery copies are in " +
+          scratch,
+        { cause: error },
+      );
+    preserveScratch = false;
     throw error;
+  } finally {
+    if (!preserveScratch) await fs.rm(scratch, { recursive: true, force: true });
   }
 
   return {
@@ -366,17 +553,36 @@ export async function runUHaulInitFlow(
   };
 }
 
+async function chooseSharedProvider(cwd: string, primary?: ProviderId): Promise<"codex" | "antigravity"> {
+  if (primary === "antigravity" || primary === "codex") return primary;
+  const evidence = await Promise.all(
+    [
+      "GEMINI.md",
+      ".agents/GEMINI.md",
+      ".agents/mcp_config.json",
+      ".agents/hooks.json",
+      ".agents/agents",
+      ".gemini/config.json",
+    ].map((file) => pathExists(cwd, file)),
+  );
+  return evidence.some(Boolean) ? "antigravity" : "codex";
+}
+
 async function buildUHaulPlan(cwd: string, precedence: readonly ProviderId[]): Promise<UHaulPlan> {
   const collection: CandidateCollection = {
     cwd,
+    sharedProvider: await chooseSharedProvider(cwd, precedence[0]),
     candidates: [],
     deletionPaths: new Set<string>(),
+    fingerprints: new Map(),
     parseErrors: [],
   };
 
   await parsePromptSources(collection);
   await parseSkillSources(collection);
   await parseCodexConfig(collection);
+  await parseCodexAgentFiles(collection);
+  await parseAntigravityConfig(collection);
   await parseCodexHooksJson(collection);
   await parseStandaloneMcpFiles(collection);
   await parseSubagentFiles(collection);
@@ -390,13 +596,14 @@ async function buildUHaulPlan(cwd: string, precedence: readonly ProviderId[]): P
   const idResolved = assignCanonicalIds(precedenceResolved.selected, precedence);
 
   const imported = countByType(idResolved.selected);
-  const providerSet = new Set<ProviderId>(idResolved.selected.map((candidate) => candidate.provider));
+  const providerSet = new Set<ProviderId>(collection.candidates.map((candidate) => candidate.provider));
   const autoEnabledProviders = precedence.filter((provider) => providerSet.has(provider));
 
   return {
     selectedCandidates: idResolved.selected,
     detected,
     imported,
+    fingerprints: collection.fingerprints,
     deletionPaths: [...collection.deletionPaths].sort((left, right) => left.localeCompare(right)),
     autoEnabledProviders,
     precedenceDrops: precedenceResolved.drops,
@@ -405,10 +612,64 @@ async function buildUHaulPlan(cwd: string, precedence: readonly ProviderId[]): P
   };
 }
 
+async function nativeFingerprint(root: string, file: string, bytes: Buffer): Promise<string> {
+  const stat = await fs.lstat(path.join(root, file));
+  return sha256(bytes) + ":" + (stat.mode & 0o777);
+}
+
+function isBlockedWorkspacePath(error: unknown): error is Error {
+  return (
+    error instanceof Error &&
+    (("code" in error && error.code === "ENOTDIR") || error.message.startsWith("Workspace path crosses a symlink:"))
+  );
+}
+
+async function optionalNativeStat(cwd: string, file: string, linkedPath: "skip" | "reject" = "skip") {
+  try {
+    return await workspacePathStat(cwd, file);
+  } catch (error) {
+    // Defer blocked optional paths to preflight if an output actually needs them.
+    if (isBlockedWorkspacePath(error) && (linkedPath === "skip" || ("code" in error && error.code === "ENOTDIR")))
+      return undefined;
+    throw error;
+  }
+}
+
+async function readNativeFile(collection: CandidateCollection, file: string, optional = false): Promise<Buffer | null> {
+  const stat = optional
+    ? await optionalNativeStat(collection.cwd, file)
+    : await workspacePathStat(collection.cwd, file);
+  if (!stat?.isFile()) return null;
+  const bytes = await fs.readFile(path.join(collection.cwd, file));
+  const hash = await nativeFingerprint(collection.cwd, file, bytes);
+  if (collection.fingerprints.has(file) && collection.fingerprints.get(file) !== hash)
+    throw new Error("Import source changed while reading: " + file);
+  collection.fingerprints.set(file, hash);
+  return bytes;
+}
+
+async function readNativeText(collection: CandidateCollection, file: string): Promise<string | null> {
+  const bytes = await readNativeFile(collection, file, true);
+  if (bytes && !isTextFile(bytes)) throw new Error("Expected UTF-8 text in import source: " + file);
+  return bytes?.toString("utf8") ?? null;
+}
+
 async function importCandidate(cwd: string, candidate: SelectedCandidate): Promise<void> {
   switch (candidate.type) {
     case "prompt-section": {
-      await addPromptSectionEntity(cwd, candidate.assignedId, { sourceText: candidate.sourceText });
+      const sourceText = /^\uFEFF?---(?!-)/u.test(candidate.sourceText)
+        ? "---\n---\n" + candidate.sourceText
+        : candidate.sourceText;
+      await addPromptSectionEntity(cwd, candidate.assignedId, { sourceText });
+      if (candidate.provider === "antigravity" && candidate.sourcePath.endsWith("GEMINI.md")) {
+        for (const provider of providerIdSchema.options) {
+          const settings = provider === "antigravity" ? { targetPath: candidate.sourcePath } : { enabled: false };
+          await fs.writeFile(
+            path.join(cwd, defaultPromptSectionOverridePath(candidate.assignedId, provider)),
+            JSON.stringify({ version: 1, ...settings }),
+          );
+        }
+      }
       return;
     }
     case "skill": {
@@ -421,6 +682,14 @@ async function importCandidate(cwd: string, candidate: SelectedCandidate): Promi
     }
     case "subagent": {
       await addSubagentEntity(cwd, candidate.assignedId, { sourceText: candidate.sourceText });
+      for (const provider of providerIdSchema.options) {
+        const override = candidate.overridesByProvider[provider];
+        if (override && (override.targetPath || Object.keys(override.options ?? {}).length))
+          await fs.writeFile(
+            path.join(cwd, defaultSubagentOverridePath(candidate.assignedId, provider)),
+            JSON.stringify({ version: 1, ...override }),
+          );
+      }
       return;
     }
     case "hook": {
@@ -455,7 +724,9 @@ function summarizeApplyResult(result: ApplyResult): UHaulApplySummary {
 }
 
 async function parsePromptSources(collection: CandidateCollection): Promise<void> {
-  await parsePromptFile(collection, "codex", "AGENTS.md");
+  await parsePromptFile(collection, collection.sharedProvider, "AGENTS.md");
+  await parsePromptFile(collection, "antigravity", "GEMINI.md", "gemini-rules");
+  await parsePromptFile(collection, "antigravity", ".agents/GEMINI.md", "gemini-agent-rules");
   await parsePromptFile(collection, "claude", "CLAUDE.md");
   await parsePromptFile(collection, "copilot", ".github/copilot-instructions.md");
 }
@@ -464,9 +735,9 @@ async function parsePromptFile(
   collection: CandidateCollection,
   provider: ProviderId,
   relativePath: string,
+  id = "system",
 ): Promise<void> {
-  const absolutePath = path.join(collection.cwd, relativePath);
-  const text = await readTextIfExists(absolutePath);
+  const text = await readNativeText(collection, relativePath);
   if (text === null) {
     return;
   }
@@ -479,7 +750,7 @@ async function parsePromptFile(
   pushCandidate(collection, {
     type: "prompt-section",
     provider,
-    id: "system",
+    id,
     sourcePath: relativePath,
     sourceText: withSingleTrailingNewline(text),
     compareValue: withSingleTrailingNewline(text),
@@ -490,6 +761,7 @@ async function parsePromptFile(
 
 async function parseSkillSources(collection: CandidateCollection): Promise<void> {
   await parseSkillDirectory(collection, "codex", ".codex/skills");
+  await parseSkillDirectory(collection, collection.sharedProvider, ".agents/skills");
   await parseSkillDirectory(collection, "claude", ".claude/skills");
   await parseSkillDirectory(collection, "copilot", ".github/skills");
 }
@@ -500,7 +772,7 @@ async function parseSkillDirectory(
   relativeDir: string,
 ): Promise<void> {
   const absoluteDir = path.join(collection.cwd, relativeDir);
-  if (!(await exists(absoluteDir))) {
+  if (!(await optionalNativeStat(collection.cwd, relativeDir, "reject"))?.isDirectory()) {
     return;
   }
 
@@ -512,7 +784,6 @@ async function parseSkillDirectory(
     return;
   }
 
-  let importedAny = false;
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
     if (!entry.isDirectory()) {
       continue;
@@ -524,18 +795,32 @@ async function parseSkillDirectory(
     }
 
     const skillRootAbs = path.join(absoluteDir, entry.name);
-    const filesAbs = await listFilesRecursively(skillRootAbs);
+    const assets = await fs.readdir(skillRootAbs, { recursive: true, withFileTypes: true });
+    const unsupported = assets.find((asset) => !asset.isFile() && !asset.isDirectory());
+    if (unsupported) {
+      pushParseError(
+        collection,
+        relativeDir + "/" + skillId,
+        "skill contains a link or special file: " + unsupported.name,
+      );
+      continue;
+    }
+    const filesAbs = assets.filter((asset) => asset.isFile()).map((asset) => path.join(asset.parentPath, asset.name));
     const files: SkillCandidate["files"] = [];
 
     for (const fileAbs of filesAbs) {
       const relativeInSkill = normalizeRelativePath(path.relative(skillRootAbs, fileAbs).replace(/\\/g, "/"));
       try {
-        const buffer = await fs.readFile(fileAbs);
-        if (buffer.includes(0)) {
-          files.push({ path: relativeInSkill, content: buffer.toString("base64"), encoding: "base64" });
-        } else {
-          files.push({ path: relativeInSkill, content: buffer.toString("utf8") });
-        }
+        if (isSkillOverrideFile(relativeInSkill)) throw new Error("Name is reserved for harness provider overrides");
+        const buffer = await readNativeFile(collection, relativeDir + "/" + entry.name + "/" + relativeInSkill);
+        if (!buffer) throw new Error("File disappeared during import");
+        const encoding = isTextFile(buffer) ? "utf8" : "base64";
+        files.push({
+          path: relativeInSkill,
+          content: buffer.toString(encoding),
+          mode: (await fs.stat(fileAbs)).mode & 0o777,
+          encoding,
+        });
       } catch (error) {
         const sourcePath = `${relativeDir}/${entry.name}/${relativeInSkill}`;
         pushParseError(collection, sourcePath, `failed to read skill file: ${toErrorMessage(error)}`);
@@ -555,20 +840,20 @@ async function parseSkillDirectory(
       id: skillId,
       sourcePath: `${relativeDir}/${entry.name}`,
       files,
-      compareValue: files.map((file) => ({ path: file.path, content: file.content, encoding: file.encoding })),
+      compareValue: files.map((file) => ({
+        path: file.path,
+        content: file.content,
+        encoding: file.encoding,
+        executable: (file.mode ?? 0) & 0o111,
+      })),
     });
-    importedAny = true;
-  }
-
-  if (importedAny) {
-    collection.deletionPaths.add(relativeDir);
+    for (const file of files) collection.deletionPaths.add(relativeDir + "/" + entry.name + "/" + file.path);
   }
 }
 
 async function parseCodexConfig(collection: CandidateCollection): Promise<void> {
   const relativePath = ".codex/config.toml";
-  const absolutePath = path.join(collection.cwd, relativePath);
-  const text = await readTextIfExists(absolutePath);
+  const text = await readNativeText(collection, relativePath);
   if (text === null) {
     return;
   }
@@ -591,8 +876,31 @@ async function parseCodexConfig(collection: CandidateCollection): Promise<void> 
   }
 
   if (Object.hasOwn(payload, "agents")) {
-    consumedKeys.add("agents");
-    parseCodexAgents(collection, `${relativePath}#agents`, payload.agents);
+    if (!isRecord(payload.agents)) {
+      pushParseError(collection, relativePath, "invalid agents table");
+      return;
+    }
+    const roles = Object.entries(payload.agents).filter(([, v]) => isRecord(v));
+    const defaults = Object.fromEntries(Object.entries(payload.agents).filter(([, v]) => !isRecord(v)));
+    for (const [role, config] of roles) {
+      if (isRecord(config) && "config_file" in config) {
+        if (typeof config.config_file !== "string") {
+          pushParseError(collection, relativePath, "invalid config_file");
+          continue;
+        }
+        const file = normalizeRelativePath(".codex/" + normalizeRelativePath(config.config_file));
+        const raw = await readNativeText(collection, file);
+        if (!raw) {
+          pushParseError(collection, file, "missing agent file");
+          continue;
+        }
+        const { config_file: _, ...inline } = config;
+        parseCodexAgents(collection, file, { [role]: { ...parseTomlAsRecord(raw, TOML), ...inline } });
+        collection.deletionPaths.add(file);
+      } else parseCodexAgents(collection, relativePath, { [role]: config });
+    }
+    if (Object.keys(defaults).length) payload.agents = defaults;
+    else consumedKeys.add("agents");
   }
 
   if (Object.hasOwn(payload, "notify")) {
@@ -632,8 +940,7 @@ async function parseCodexConfig(collection: CandidateCollection): Promise<void> 
 
 async function parseCodexHooksJson(collection: CandidateCollection): Promise<void> {
   const relativePath = ".codex/hooks.json";
-  const absolutePath = path.join(collection.cwd, relativePath);
-  const text = await readTextIfExists(absolutePath);
+  const text = await readNativeText(collection, relativePath);
   if (text === null) {
     return;
   }
@@ -647,6 +954,10 @@ async function parseCodexHooksJson(collection: CandidateCollection): Promise<voi
   }
 
   const candidateCountBefore = collection.candidates.length;
+  if (Object.keys(payload).some((key) => key !== "hooks" && key !== "$schema")) {
+    pushParseError(collection, relativePath, "unsupported fields alongside hooks");
+    return;
+  }
   parseGroupedProviderHooks(collection, "codex", `${relativePath}#hooks`, payload.hooks);
 
   if (collection.candidates.length > candidateCountBefore) {
@@ -660,7 +971,8 @@ function removeDeprecatedCodexHookFeatureAlias(settingsPayload: Record<string, u
     return settingsPayload;
   }
 
-  const { codex_hooks: _codexHooks, ...remainingFeatures } = features;
+  const { codex_hooks: hookPolicy, ...remainingFeatures } = features;
+  if (remainingFeatures.hooks === undefined && hookPolicy === false) remainingFeatures.hooks = false;
   const output = { ...settingsPayload };
   if (Object.keys(remainingFeatures).length > 0) {
     output.features = remainingFeatures;
@@ -697,22 +1009,14 @@ function parseCodexAgents(collection: CandidateCollection, sourcePath: string, v
       continue;
     }
 
-    const model = asNonEmptyString(rawAgent.model);
-    const tools = asStringArray(rawAgent.tools);
-
-    const canonical: CanonicalSubagent = {
-      id: agentId,
-      name: agentId,
-      description,
-      body: instructions,
-      metadata: {},
-    };
-
-    const sourceText = renderSubagentMarkdown(canonical, {
-      model,
-      tools,
-    });
-
+    const { name = agentId, description: _description, developer_instructions: _instructions, ...options } = rawAgent;
+    if (typeof name !== "string") {
+      pushParseError(collection, sourcePath, "agent name must be a string");
+      continue;
+    }
+    codexAgentOptions(options);
+    const canonical: CanonicalSubagent = { id: agentId, name, description, body: instructions, metadata: options };
+    const sourceText = renderSubagentMarkdown(canonical, {});
     const parsed = parseSubagentDocument(collection, sourceText, `${sourcePath}.${agentId}`, agentId);
     if (!parsed) {
       continue;
@@ -721,12 +1025,106 @@ function parseCodexAgents(collection: CandidateCollection, sourcePath: string, v
     pushCandidate(collection, {
       type: "subagent",
       provider: "codex",
+      overridesByProvider: { codex: { options } },
       id: agentId,
       sourcePath: `${sourcePath}.${agentId}`,
       sourceText: parsed.sourceText,
-      compareValue: parsed.canonical,
+      compareValue: canonical,
     });
   }
+}
+
+async function parseCodexAgentFiles(collection: CandidateCollection) {
+  const root = ".codex/agents";
+  if (!(await optionalNativeStat(collection.cwd, root, "reject"))?.isDirectory()) return;
+  for (const file of await listFilesRecursively(path.join(collection.cwd, root))) {
+    const source = normalizeRelativePath(path.relative(collection.cwd, file));
+    if (path.posix.dirname(source) !== root || !source.endsWith(".toml") || collection.deletionPaths.has(source))
+      continue;
+    const text = await readNativeText(collection, source);
+    if (text === null) {
+      pushParseError(collection, source, "agent disappeared during import");
+      continue;
+    }
+    const value = parseTomlAsRecord(text, TOML);
+    if (!asNonEmptyString(value.name)) {
+      pushParseError(collection, source, "standalone agent requires name");
+      continue;
+    }
+    parseCodexAgents(collection, source, { [path.basename(file, ".toml")]: value });
+    collection.deletionPaths.add(source);
+  }
+}
+
+async function parseAntigravityConfig(collection: CandidateCollection) {
+  const config = ".gemini/config.json";
+  const settings = await readNativeText(collection, config);
+  if (settings !== null) {
+    const sourcePayload = parseJsonAsRecord(settings);
+    pushCandidate(collection, {
+      type: "settings",
+      provider: "antigravity",
+      id: "antigravity",
+      fixedId: true,
+      sourcePath: config,
+      sourcePayload,
+      compareValue: sourcePayload,
+    });
+    collection.deletionPaths.add(config);
+  }
+  const file = ".agents/hooks.json";
+  const raw = await readNativeText(collection, file);
+  if (raw === null) return;
+  const groups = Object.entries(parseJsonAsRecord(raw));
+  if (groups.length === 0) return;
+  for (const [id, definition] of groups) {
+    if (!isRecord(definition) || !assertValidEntityId(collection, "hook", id, file)) {
+      pushParseError(collection, file, "invalid hook group");
+      continue;
+    }
+    const events: Record<string, unknown[]> = {};
+    for (const [name, list] of Object.entries(definition)) {
+      if (name === "enabled" && list === true) continue;
+      const event = nativeToCanonicalHookEvent("antigravity", name);
+      if (!event || !Array.isArray(list)) {
+        pushParseError(collection, file, "unsupported hook field " + name);
+        continue;
+      }
+      const grouped = getHookEventCapability("antigravity", event)?.matcher;
+      const handlers: unknown[] = [];
+      for (const row of list) {
+        const group = grouped ? row : { hooks: [row] };
+        if (
+          !isRecord(group) ||
+          !Array.isArray(group.hooks) ||
+          ("matcher" in group && typeof group.matcher !== "string") ||
+          Object.keys(group).some((k) => !["matcher", "hooks"].includes(k))
+        ) {
+          pushParseError(collection, file, "invalid hook group");
+          continue;
+        }
+        for (const entry of group.hooks) {
+          if (!isRecord(entry)) {
+            pushParseError(collection, file, "invalid handler");
+            continue;
+          }
+          const handler = parseCommandHookHandler(collection, entry, { sourcePath: file, allowMatcher: false });
+          if (handler) handlers.push({ ...handler, ...(group.matcher ? { matcher: group.matcher } : {}) });
+        }
+      }
+      events[event] = handlers;
+    }
+    const sourceJson = { mode: "strict", events };
+    pushCandidate(collection, {
+      type: "hook",
+      provider: "antigravity",
+      id,
+      sourcePath: file,
+      sourceJson,
+      compareValue: sourceJson,
+    });
+  }
+  collection.deletionPaths.add(file);
 }
 
 function parseCodexNotify(collection: CandidateCollection, sourcePath: string, value: unknown): void {
@@ -786,6 +1184,7 @@ function parseMcpServers(
 }
 
 async function parseStandaloneMcpFiles(collection: CandidateCollection): Promise<void> {
+  await parseMcpFile(collection, "antigravity", ".agents/mcp_config.json", ["mcpServers"]);
   await parseMcpFile(collection, "claude", ".mcp.json", ["mcpServers", "servers"]);
   await parseMcpFile(collection, "copilot", ".vscode/mcp.json", ["servers"]);
 }
@@ -796,8 +1195,7 @@ async function parseMcpFile(
   relativePath: string,
   candidateKeys: string[],
 ): Promise<void> {
-  const absolutePath = path.join(collection.cwd, relativePath);
-  const text = await readTextIfExists(absolutePath);
+  const text = await readNativeText(collection, relativePath);
   if (text === null) {
     return;
   }
@@ -823,7 +1221,8 @@ async function parseMcpFile(
     }
   }
 
-  if (!servers) {
+  if (!servers || Object.keys(payload).length !== 1) {
+    pushParseError(collection, relativePath, "unsupported MCP document fields");
     return;
   }
 
@@ -835,6 +1234,7 @@ async function parseMcpFile(
 }
 
 async function parseSubagentFiles(collection: CandidateCollection): Promise<void> {
+  await parseSubagentDirectory(collection, "antigravity", ".agents/agents", ".md");
   await parseSubagentDirectory(collection, "claude", ".claude/agents", ".md");
   await parseSubagentDirectory(collection, "copilot", ".github/agents", ".agent.md");
 }
@@ -846,7 +1246,7 @@ async function parseSubagentDirectory(
   suffix: string,
 ): Promise<void> {
   const absoluteDir = path.join(collection.cwd, relativeDir);
-  if (!(await exists(absoluteDir))) {
+  if (!(await optionalNativeStat(collection.cwd, relativeDir, "reject"))?.isDirectory()) {
     return;
   }
 
@@ -858,52 +1258,59 @@ async function parseSubagentDirectory(
     return;
   }
 
-  let importedAny = false;
-
+  const antigravityNames = new Map<string, string>();
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-    if (!entry.isFile() || !entry.name.endsWith(suffix)) {
-      continue;
-    }
-
-    const subagentId = entry.name.slice(0, -suffix.length);
-    const sourcePath = `${relativeDir}/${entry.name}`;
-    if (!assertValidEntityId(collection, "subagent", subagentId, sourcePath)) {
-      continue;
-    }
-
+    const nested = provider === "antigravity" && entry.isDirectory();
+    if (!nested && !(entry.isFile() && entry.name.endsWith(suffix))) continue;
+    const subagentId = nested ? entry.name : entry.name.slice(0, -suffix.length);
+    const sourcePath = `${relativeDir}/${entry.name}${nested ? "/agent.md" : ""}`;
     let text: string;
     try {
-      text = await fs.readFile(path.join(absoluteDir, entry.name), "utf8");
+      const value = await readNativeText(collection, sourcePath);
+      if (value === null && nested) continue;
+      if (value === null) throw new Error("File disappeared during import");
+      text = value;
     } catch (error) {
       pushParseError(collection, sourcePath, `failed to read subagent file: ${toErrorMessage(error)}`);
       continue;
     }
 
+    if (!assertValidEntityId(collection, "subagent", subagentId, sourcePath)) continue;
     const parsed = parseSubagentDocument(collection, text, sourcePath, subagentId);
     if (!parsed) {
       continue;
     }
 
+    if (provider === "antigravity") {
+      const prior = antigravityNames.get(parsed.canonical.name);
+      if (prior) {
+        pushParseError(collection, sourcePath, `agent name '${parsed.canonical.name}' also appears in '${prior}'`);
+        continue;
+      }
+      antigravityNames.set(parsed.canonical.name, sourcePath);
+    }
     pushCandidate(collection, {
       type: "subagent",
       provider,
       id: subagentId,
       sourcePath,
-      sourceText: parsed.sourceText,
+      overridesByProvider: {
+        [provider]: {
+          options:
+            provider === "antigravity" ? { mainAgent: true, ...parsed.canonical.metadata } : parsed.canonical.metadata,
+          ...(nested ? { targetPath: sourcePath } : {}),
+        },
+      },
+      sourceText: renderSubagentMarkdown(parsed.canonical, {}),
       compareValue: parsed.canonical,
     });
-    importedAny = true;
-  }
-
-  if (importedAny) {
-    collection.deletionPaths.add(relativeDir);
+    collection.deletionPaths.add(sourcePath);
   }
 }
 
 async function parseClaudeSettings(collection: CandidateCollection): Promise<void> {
   const relativePath = ".claude/settings.json";
-  const absolutePath = path.join(collection.cwd, relativePath);
-  const text = await readTextIfExists(absolutePath);
+  const text = await readNativeText(collection, relativePath);
   if (text === null) {
     return;
   }
@@ -980,6 +1387,14 @@ function parseGroupedProviderHooks(
         continue;
       }
 
+      if (
+        Object.keys(group).some((k) => !["hooks", "matcher"].includes(k)) ||
+        (Object.hasOwn(group, "matcher") && typeof group.matcher !== "string") ||
+        (group.matcher && !eventCapability?.matcher)
+      ) {
+        pushParseError(collection, sourcePath, "unsupported hook group or matcher on " + providerEvent);
+        continue;
+      }
       const matcher = asNonEmptyString(group.matcher);
       const hookEntries = group.hooks;
       if (!Array.isArray(hookEntries)) {
@@ -998,14 +1413,19 @@ function parseGroupedProviderHooks(
           continue;
         }
 
-        if (provider === "codex" && isCodexSkippedHookHandler(hook)) {
-          continue;
+        let commandHook = hook;
+        if (provider === "codex" && ("commandWindows" in hook || "command_windows" in hook)) {
+          const { commandWindows, command_windows, ...rest } = hook;
+          if (("commandWindows" in hook && "command_windows" in hook) || "windows" in rest) {
+            pushParseError(collection, sourcePath, "duplicate Windows command override");
+            continue;
+          }
+          commandHook = { ...rest, windows: commandWindows ?? command_windows };
         }
-
-        const parsed = parseCommandHookHandler(collection, hook, {
+        const parsed = parseCommandHookHandler(collection, commandHook, {
           sourcePath: `${sourcePath}.${providerEvent}[${index}].hooks[${hookIndex}]`,
           allowMatcher: false,
-          allowStatusMessage: provider === "codex",
+          allowStatusMessage: true,
         });
         if (!parsed) {
           continue;
@@ -1036,8 +1456,7 @@ function parseGroupedProviderHooks(
 
 async function parseCopilotHooks(collection: CandidateCollection): Promise<void> {
   const relativePath = ".github/hooks/harness.generated.json";
-  const absolutePath = path.join(collection.cwd, relativePath);
-  const text = await readTextIfExists(absolutePath);
+  const text = await readNativeText(collection, relativePath);
   if (text === null) {
     return;
   }
@@ -1050,6 +1469,13 @@ async function parseCopilotHooks(collection: CandidateCollection): Promise<void>
     return;
   }
 
+  if (
+    Object.keys(payload).some((key) => !["version", "hooks", "$schema"].includes(key)) ||
+    (payload.version !== undefined && payload.version !== 1)
+  ) {
+    pushParseError(collection, relativePath, "unsupported hook document fields or version");
+    return;
+  }
   const hooks = payload.hooks;
   if (!isRecord(hooks)) {
     pushParseError(collection, `${relativePath}#hooks`, "hooks must be an object");
@@ -1111,6 +1537,26 @@ function parseCommandHookHandler(
   value: Record<string, unknown>,
   input: { sourcePath: string; allowMatcher: boolean; allowStatusMessage?: boolean },
 ): Record<string, unknown> | undefined {
+  const allowed = [
+    "command",
+    "type",
+    "cwd",
+    "env",
+    "timeout",
+    "timeoutSec",
+    "windows",
+    "linux",
+    "osx",
+    "bash",
+    "powershell",
+    ...(input.allowMatcher ? ["matcher"] : []),
+    ...(input.allowStatusMessage ? ["statusMessage"] : []),
+  ];
+  const unknown = Object.keys(value).filter((k) => !allowed.includes(k));
+  if (unknown.length) {
+    pushParseError(collection, input.sourcePath, "unsupported hook fields: " + unknown.join(", "));
+    return undefined;
+  }
   const type = value.type;
   if (typeof type !== "undefined" && type !== "command") {
     pushParseError(collection, input.sourcePath, "hook handler type must be 'command'");
@@ -1194,10 +1640,6 @@ function parseCommandHookHandler(
   return output;
 }
 
-function isCodexSkippedHookHandler(value: Record<string, unknown>): boolean {
-  return value.async === true || value.type === "prompt" || value.type === "agent";
-}
-
 function addHookCandidate(
   collection: CandidateCollection,
   input: {
@@ -1239,8 +1681,7 @@ function addHookCandidate(
 
 async function parseCopilotSettings(collection: CandidateCollection): Promise<void> {
   const relativePath = ".vscode/settings.json";
-  const absolutePath = path.join(collection.cwd, relativePath);
-  const text = await readTextIfExists(absolutePath);
+  const text = await readNativeText(collection, relativePath);
   if (text === null) {
     return;
   }
@@ -1281,7 +1722,7 @@ async function parseCommandDirectory(
   suffix: string,
 ): Promise<void> {
   const absoluteDir = path.join(collection.cwd, relativeDir);
-  if (!(await exists(absoluteDir))) {
+  if (!(await optionalNativeStat(collection.cwd, relativeDir, "reject"))?.isDirectory()) {
     return;
   }
 
@@ -1292,8 +1733,6 @@ async function parseCommandDirectory(
     pushParseError(collection, relativeDir, toErrorMessage(error));
     return;
   }
-
-  let importedAny = false;
 
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
     if (!entry.isFile() || !entry.name.endsWith(suffix)) {
@@ -1308,7 +1747,9 @@ async function parseCommandDirectory(
 
     let text: string;
     try {
-      text = await fs.readFile(path.join(absoluteDir, entry.name), "utf8");
+      const value = await readNativeText(collection, sourcePath);
+      if (value === null) throw new Error("File disappeared during import");
+      text = value;
     } catch (error) {
       pushParseError(collection, sourcePath, `failed to read command file: ${toErrorMessage(error)}`);
       continue;
@@ -1330,11 +1771,7 @@ async function parseCommandDirectory(
       sourceText: withSingleTrailingNewline(text),
       compareValue: parsed.canonical,
     });
-    importedAny = true;
-  }
-
-  if (importedAny) {
-    collection.deletionPaths.add(relativeDir);
+    collection.deletionPaths.add(sourcePath);
   }
 }
 
@@ -1344,9 +1781,9 @@ function parseSubagentDocument(
   sourcePath: string,
   entityId: string,
 ): ParsedSubagentDocument | undefined {
-  let parsedMatter: matter.GrayMatterFile<string>;
+  let parsedMatter: ReturnType<typeof parseFrontmatter>;
   try {
-    parsedMatter = matter(text);
+    parsedMatter = parseFrontmatter(text);
   } catch (error) {
     pushParseError(collection, sourcePath, `invalid frontmatter: ${toErrorMessage(error)}`);
     return undefined;
@@ -1423,7 +1860,23 @@ function resolveByPrecedence(
       continue;
     }
 
-    selected.push(winner);
+    const perProvider = new Map<ProviderId, UHaulCandidate>();
+    for (const candidate of ordered) {
+      const existing = perProvider.get(candidate.provider);
+      if (existing && !deepEqual(existing.compareValue, candidate.compareValue)) {
+        throw new Error("U_HAUL_PARSE_FAILED: Conflicting native definitions for " + key + " in " + candidate.provider);
+      }
+      perProvider.set(candidate.provider, candidate);
+    }
+    if (winner.type === "subagent") {
+      const overridesByProvider = { ...winner.overridesByProvider };
+      for (const candidate of perProvider.values()) {
+        if (candidate.type === "subagent") Object.assign(overridesByProvider, candidate.overridesByProvider);
+      }
+      selected.push({ ...winner, overridesByProvider });
+    } else {
+      selected.push(winner);
+    }
 
     for (let index = 1; index < ordered.length; index += 1) {
       const dropped = ordered[index];
@@ -1682,26 +2135,6 @@ function asNonEmptyString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function asStringArray(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-
-  const output: string[] = [];
-  for (const entry of value) {
-    if (typeof entry !== "string") {
-      return undefined;
-    }
-    const trimmed = entry.trim();
-    if (trimmed.length === 0) {
-      return undefined;
-    }
-    output.push(trimmed);
-  }
-
-  return output.length > 0 ? output : undefined;
-}
-
 function asStringRecord(value: unknown): Record<string, string> | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -1760,7 +2193,8 @@ function toErrorMessage(error: unknown): string {
 }
 
 async function pathExists(cwd: string, relativePath: string): Promise<boolean> {
-  return exists(path.join(cwd, relativePath));
+  const stat = await optionalNativeStat(cwd, relativePath);
+  return relativePath === ".agents/agents" ? stat?.isDirectory() === true : stat?.isFile() === true;
 }
 
 async function directoryHasMatchingFiles(
@@ -1769,7 +2203,7 @@ async function directoryHasMatchingFiles(
   predicate: (baseDir: string, relativeFilePath: string) => boolean,
 ): Promise<boolean> {
   const absolutePath = path.join(cwd, relativePath);
-  if (!(await exists(absolutePath))) {
+  if (!(await optionalNativeStat(cwd, relativePath))?.isDirectory()) {
     return false;
   }
 
@@ -1789,12 +2223,12 @@ export function parseUHaulPrecedencePrimary(input?: string): ProviderId | undefi
     return undefined;
   }
 
-  const parsed = providerIdSchema.safeParse(input);
-  if (!parsed.success) {
+  const provider = U_HAUL_DEFAULT_PRECEDENCE.find((id) => id === input);
+  if (!provider) {
     throw new Error(
-      `INIT_U_HAUL_INVALID_PRECEDENCE: '${input}' is not a valid provider (${providerIdSchema.options.join(", ")})`,
+      `INIT_U_HAUL_INVALID_PRECEDENCE: '${input}' is not a valid provider (${U_HAUL_DEFAULT_PRECEDENCE.join(", ")})`,
     );
   }
 
-  return parsed.data;
+  return provider;
 }

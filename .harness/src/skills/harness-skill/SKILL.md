@@ -81,8 +81,8 @@ After `npx harness apply`, provider artifacts are written to the paths described
 
 ### OpenAI Codex CLI
 
-- **Output path:** `.codex/skills/<skill-id>/SKILL.md` (plus any supporting files)
-- **Discovery:** Codex scans both `.codex/skills/` and `.agents/skills/` from `$CWD` up to the repo root. Personal skills live at `~/.agents/skills/` (preferred) or `~/.codex/skills/` (deprecated). Harness writes to `.codex/skills/` at the project level.
+- **Output path:** `.agents/skills/<skill-id>/SKILL.md` (plus any supporting files)
+- **Discovery:** Codex scans `.agents/skills/` from `$CWD` up to the repo root. Personal skills live at `~/.agents/skills/` (preferred) or `~/.agents/skills/` (deprecated). Harness writes to `.agents/skills/` at the project level.
 - **Invocation:** Type `/skills` or `$` to mention a skill by name. Codex also selects skills implicitly based on the task description unless `allow_implicit_invocation: false` is set.
 - **How it works:** Codex uses progressive disclosure — it loads only skill metadata initially and reads full instructions upon activation.
 - **Frontmatter fields supported:** `name` and `description` are the primary fields. An optional `agents/openai.yaml` sidecar in the skill directory can set `policy.allow_implicit_invocation`, display metadata, and tool dependencies.
@@ -110,7 +110,7 @@ After `npx harness apply`, provider artifacts are written to the paths described
 ### Cursor
 
 - **Output path:** `.cursor/skills/<skill-id>/SKILL.md` (plus any supporting files)
-- **Discovery:** Cursor loads skills from `.agents/skills/`, `.cursor/skills/`, and `~/.cursor/skills/`. For compatibility, it also scans `.claude/skills/`, `.codex/skills/`, `~/.claude/skills/`, and `~/.codex/skills/`. Harness writes to `.cursor/skills/` at the project level.
+- **Discovery:** Cursor loads skills from `.agents/skills/`, `.cursor/skills/`, and `~/.cursor/skills/`. For compatibility, it also scans `.claude/skills/`, `.agents/skills/`, `~/.claude/skills/`, and `~/.agents/skills/`. Harness writes to `.cursor/skills/` at the project level.
 - **Invocation:** `/` followed by the skill name in Agent chat, or automatic when the agent determines the skill is relevant.
 - **How it works:** Cursor discovers skills at startup and presents them to the agent. The agent decides when they are relevant based on context. Skills can also include `scripts/`, `references/`, and `assets/` subdirectories for supporting files.
 - **Frontmatter fields supported:**
@@ -132,7 +132,7 @@ After `npx harness apply`, provider artifacts are written to the paths described
 
 | Aspect | Claude Code | Codex CLI | GitHub Copilot | Cursor |
 |---|---|---|---|---|
-| Output root | `.claude/skills/` | `.codex/skills/` | `.github/skills/` | `.cursor/skills/` |
+| Output root | `.claude/skills/` | `.agents/skills/` | `.github/skills/` | `.cursor/skills/` |
 | Invocation | `/<skill-id>` | `/skills` or `$mention` | Automatic on context match | `/<skill-id>` or automatic |
 | Auto-invoke | Yes (opt-out via frontmatter) | Yes (opt-out via `openai.yaml`) | Yes (opt-out via frontmatter in VS Code) | Yes (opt-out via `disable-model-invocation`) |
 | Frontmatter richness | Extensive (11+ fields) | Minimal (`name`, `description`) | Moderate (`name`, `description`, plus VS Code fields) | Moderate (`name`, `description`, plus 4 optional fields) |
@@ -205,7 +205,7 @@ Run the project test suite and report results.
 
 After `npx harness apply` this produces:
 - `.claude/skills/run-tests/SKILL.md` — invoked as `/run-tests` in Claude Code
-- `.codex/skills/run-tests/SKILL.md` — available via `$run-tests` in Codex
+- `.agents/skills/run-tests/SKILL.md` — available via `$run-tests` in Codex
 - `.github/skills/run-tests/SKILL.md` — auto-loaded by Copilot when tests are relevant
 
 ---

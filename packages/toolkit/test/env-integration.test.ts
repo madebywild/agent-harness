@@ -156,7 +156,7 @@ test("env integration: skill placeholders are substituted", async () => {
       .join("; ")}`,
   );
 
-  const skillOutput = await fs.readFile(path.join(cwd, ".codex/skills/linter/SKILL.md"), "utf8");
+  const skillOutput = await fs.readFile(path.join(cwd, ".agents/skills/linter/SKILL.md"), "utf8");
   assert.ok(skillOutput.includes("3.2.1"), "Skill output should contain the substituted TOOL_VERSION value");
   assert.ok(!skillOutput.includes("{{TOOL_VERSION}}"), "Skill output should NOT contain the raw placeholder");
 });
@@ -618,7 +618,7 @@ test("env integration: unresolved bare placeholders in JSON do not hard-fail app
 
   await fs.writeFile(
     path.join(cwd, ".harness/src/mcp/myserver.json"),
-    '{\n  "servers": {\n    "myserver": {\n      "command": "node",\n      "args": ["server.js"],\n      "timeoutSec": {{MISSING_TIMEOUT}}\n    }\n  }\n}\n',
+    '{\n  "servers": {\n    "myserver": {\n      "command": "node",\n      "args": ["server.js"],\n      "env": {"TIMEOUT": {{MISSING_TIMEOUT}}}\n    }\n  }\n}\n',
   );
   await fs.writeFile(
     path.join(cwd, ".harness/src/hooks/guard.json"),

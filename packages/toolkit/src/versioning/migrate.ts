@@ -1,15 +1,18 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import {
   type AgentsManifest,
   type DocumentKind,
   detectDocumentVersion,
   LATEST_VERSION_BY_KIND,
+  parseBehaviorMap,
+  parseManagedIndex,
   parseManifest,
+  parseManifestLock,
   parseProviderOverride,
 } from "@madebywild/agent-harness-manifest";
-import { loadCanonicalState } from "../loader.js";
+
 import type { HarnessPaths } from "../paths.js";
-import { buildPlan } from "../planner.js";
 import { copyWorkspaceFileToBackup, emptyManagedIndex } from "../repository.js";
 import type {
   Diagnostic,
@@ -20,7 +23,15 @@ import type {
   ProviderId,
   VersionDiagnostic,
 } from "../types.js";
-import { readTextIfExists, stableStringify, withSingleTrailingNewline, writeFileAtomic } from "../utils.js";
+import {
+  deepEqual,
+  readOutput,
+  sha256,
+  stableStringify,
+  withSingleTrailingNewline,
+  workspacePathStat,
+  writeFileAtomic,
+} from "../utils.js";
 import { runDoctor } from "./doctor.js";
 import { defaultMigrationRegistry, resolveMigrationChain, runMigrationChain } from "./registry.js";
 
@@ -115,8 +126,8 @@ export async function runMigration(
     };
   }
 
-  const manifestText = await readTextIfExists(paths.manifestFile);
-  if (manifestText === null) {
+  const manifestText = (await readOutput(paths.root, ".harness/manifest.json"))?.toString("utf8");
+  if (manifestText === undefined) {
     return {
       success: false,
       dryRun,
@@ -166,45 +177,55 @@ export async function runMigration(
 
   const pendingWrites: PendingWrite[] = [];
 
-  for (const file of outdated.filter((status) => status.kind === "provider-override")) {
-    const overrideWrite = await buildOverrideWrite(paths, file);
-    if (overrideWrite.diagnostic) {
-      return {
-        success: false,
-        dryRun,
-        actions,
-        diagnostics: [overrideWrite.diagnostic],
-      };
-    }
-
-    if (overrideWrite.write) {
-      pendingWrites.push(overrideWrite.write);
-    }
+  for (const file of outdated) {
+    if (file.kind !== "provider-override" && file.kind !== "behavior-map") continue;
+    const yaml = await buildYamlWrite(paths, file);
+    if (yaml.diagnostic) return { success: false, dryRun, actions, diagnostics: [yaml.diagnostic] };
+    if (yaml.write) pendingWrites.push(yaml.write);
   }
 
-  const derived = await deriveLatestState(paths, migratedManifest);
-  if (derived.diagnostics.length > 0) {
+  let lock: ManifestLock;
+  let index: ManagedIndex;
+  try {
+    const priorLock = await readOutput(paths.root, ".harness/manifest.lock.json");
+    lock =
+      priorLock === null
+        ? {
+            version: LATEST_VERSION_BY_KIND.lock as ManifestLock["version"],
+            generatedAt: new Date().toISOString(),
+            manifestFingerprint: sha256(JSON.stringify(migratedManifest)),
+            entities: [],
+            outputs: [],
+          }
+        : parseManifestLock(await migrateVersionedObject("lock", JSON.parse(priorLock.toString("utf8"))));
+    const priorIndex = await readOutput(paths.root, ".harness/managed-index.json");
+    index =
+      priorIndex === null
+        ? emptyManagedIndex()
+        : parseManagedIndex(await migrateVersionedObject("managed-index", JSON.parse(priorIndex.toString("utf8"))));
+    index.managedOutputPaths = [...new Set(lock.outputs.map((output) => output.path))].sort();
+  } catch (error) {
     return {
       success: false,
       dryRun,
       actions,
-      diagnostics: derived.diagnostics,
+      diagnostics: [toMigrationErrorDiagnostic(error, ".harness", "MIGRATION_STATE_INVALID")],
     };
   }
 
   const manifestContent = stableStringify(migratedManifest);
-  const lockContent = stableStringify(derived.lock);
-  const managedIndexContent = stableStringify(derived.managedIndex);
+  const lockContent = stableStringify(lock);
+  const managedIndexContent = stableStringify(index);
 
-  const manifestWrite = await maybeWrite(
-    paths.root,
-    "manifest",
-    ".harness/manifest.json",
-    manifestContent,
-    "Manifest schema migrated",
-  );
-  if (manifestWrite) {
-    pendingWrites.push(manifestWrite);
+  if (outdated.some((file) => file.kind === "manifest")) {
+    const manifestWrite = await maybeWrite(
+      paths.root,
+      "manifest",
+      ".harness/manifest.json",
+      manifestContent,
+      "Manifest schema migrated",
+    );
+    if (manifestWrite) pendingWrites.push(manifestWrite);
   }
 
   const lockWrite = await maybeWrite(
@@ -212,7 +233,7 @@ export async function runMigration(
     "lock",
     ".harness/manifest.lock.json",
     lockContent,
-    "Rebuilt lock from desired outputs",
+    "Migrated last-applied output ownership",
   );
   if (lockWrite) {
     pendingWrites.push(lockWrite);
@@ -223,7 +244,7 @@ export async function runMigration(
     "managed-index",
     ".harness/managed-index.json",
     managedIndexContent,
-    "Rebuilt managed-index and adopted desired output paths",
+    "Restored managed output paths from the applied lock",
   );
   if (managedIndexWrite) {
     pendingWrites.push(managedIndexWrite);
@@ -257,8 +278,7 @@ export async function runMigration(
   const backupRoot = path.join(paths.agentsDir, ".backup", migrationTimestamp());
   const backupTargets: string[] = [];
   for (const write of pendingWrites) {
-    const existing = await readTextIfExists(path.join(paths.root, write.path));
-    if (existing !== null) {
+    if (await workspacePathStat(paths.root, write.path)) {
       backupTargets.push(write.path);
     }
   }
@@ -282,11 +302,17 @@ export async function runMigration(
     };
   }
 
+  if (backupTargets.length) {
+    await workspacePathStat(paths.root, ".harness/.backup");
+    await fs.mkdir(path.dirname(backupRoot), { recursive: true });
+    await fs.mkdir(backupRoot, { mode: 0o700 });
+    await fs.writeFile(path.join(backupRoot, ".gitignore"), "*\n", { flag: "wx", mode: 0o600 });
+  }
   for (const target of backupTargets) {
     await copyWorkspaceFileToBackup(paths, target, backupRoot);
   }
 
-  const writeOrder = sortWriteOrder(pendingWrites);
+  const writeOrder = sortWriteOrder(pendingWrites, new Set(outdated.map((file) => file.path)));
   for (const write of writeOrder) {
     await writeFileAtomic(path.join(paths.root, write.path), write.content);
   }
@@ -300,40 +326,32 @@ export async function runMigration(
   };
 }
 
-async function buildOverrideWrite(
+async function buildYamlWrite(
   paths: HarnessPaths,
   file: VersionDiagnostic,
 ): Promise<{ write?: PendingWrite; diagnostic?: Diagnostic }> {
-  const absolute = path.join(paths.root, file.path ?? "");
-  const text = await readTextIfExists(absolute);
-  if (text === null) {
-    return {
-      diagnostic: {
-        code: "OVERRIDE_MIGRATION_FAILED",
-        severity: "error",
-        message: `Missing override file '${file.path}'`,
-        path: file.path,
-      },
-    };
-  }
-
   try {
+    if (!file.path) throw new Error("Missing YAML document path");
+    const text = await readOutput(paths.root, file.path);
+    if (!text) throw new Error(`Missing ${file.kind} file '${file.path}'`);
     const YAML = await import("yaml");
-    const parsed = YAML.parse(text) as unknown;
-    const migrated = await migrateVersionedObject("provider-override", parsed);
-    const serialized = withSingleTrailingNewline(YAML.stringify(migrated));
+    const document = YAML.parseDocument(text.toString("utf8"));
+    if (document.errors.length) throw document.errors[0];
+    const migrated = await migrateVersionedObject(file.kind, document.toJS());
+    // Retain comments and scalar styles when only the schema version changes.
+    document.set("version", LATEST_VERSION_BY_KIND[file.kind]);
+    const serialized = deepEqual(document.toJS(), migrated) ? document.toString() : YAML.stringify(migrated);
     const write = await maybeWrite(
       paths.root,
-      "provider-override",
-      file.path ?? "",
-      serialized,
-      "Override schema migrated",
+      file.kind,
+      file.path,
+      withSingleTrailingNewline(serialized),
+      `${file.kind} schema migrated`,
     );
     return { write: write ?? undefined };
   } catch (error) {
-    return {
-      diagnostic: toMigrationErrorDiagnostic(error, file.path, "OVERRIDE_MIGRATION_FAILED", file.provider),
-    };
+    const code = file.kind === "behavior-map" ? "BEHAVIOR_MAP_MIGRATION_FAILED" : "OVERRIDE_MIGRATION_FAILED";
+    return { diagnostic: toMigrationErrorDiagnostic(error, file.path, code, file.provider) };
   }
 }
 
@@ -382,54 +400,13 @@ function parseAsCurrent(kind: DocumentKind, input: unknown): unknown {
       return parseManifest(input);
     case "provider-override":
       return parseProviderOverride(input);
+    case "behavior-map":
+      return parseBehaviorMap(input);
     case "lock":
       return input;
     case "managed-index":
       return input;
   }
-}
-
-async function deriveLatestState(
-  paths: HarnessPaths,
-  manifest: AgentsManifest,
-): Promise<{
-  lock: ManifestLock;
-  managedIndex: ManagedIndex;
-  diagnostics: Diagnostic[];
-}> {
-  const loaded = await loadCanonicalState(paths, manifest);
-  const firstPass = await buildPlan(paths, loaded, emptyManagedIndex(), null);
-
-  const blockingDiagnostics = firstPass.diagnostics.filter(
-    (diagnostic) => diagnostic.severity === "error" && diagnostic.code !== "OUTPUT_COLLISION_UNMANAGED",
-  );
-
-  if (blockingDiagnostics.length > 0) {
-    return {
-      lock: firstPass.nextLock,
-      managedIndex: firstPass.nextManagedIndex,
-      diagnostics: blockingDiagnostics,
-    };
-  }
-
-  const secondPass = await buildPlan(
-    paths,
-    loaded,
-    {
-      version: LATEST_VERSION_BY_KIND["managed-index"] as ManagedIndex["version"],
-      managedSourcePaths: firstPass.nextManagedIndex.managedSourcePaths,
-      managedOutputPaths: firstPass.nextManagedIndex.managedOutputPaths,
-    },
-    null,
-  );
-
-  const secondBlocking = secondPass.diagnostics.filter((diagnostic) => diagnostic.severity === "error");
-
-  return {
-    lock: secondPass.nextLock,
-    managedIndex: secondPass.nextManagedIndex,
-    diagnostics: secondBlocking,
-  };
 }
 
 async function maybeWrite(
@@ -439,8 +416,7 @@ async function maybeWrite(
   content: string,
   details: string,
 ): Promise<PendingWrite | null> {
-  const absolute = path.join(rootAbs, relativePath);
-  const existing = await readTextIfExists(absolute);
+  const existing = (await readOutput(rootAbs, relativePath))?.toString("utf8");
   if (existing === content) {
     return null;
   }
@@ -450,20 +426,23 @@ async function maybeWrite(
     path: relativePath,
     content,
     details,
-    action: kind === "provider-override" ? "migrate" : "rewrite",
+    action: kind === "provider-override" || kind === "behavior-map" ? "migrate" : "rewrite",
   };
 }
 
-function sortWriteOrder(writes: PendingWrite[]): PendingWrite[] {
+function sortWriteOrder(writes: PendingWrite[], outdated: ReadonlySet<string | undefined>): PendingWrite[] {
   const order: Record<DocumentKind, number> = {
     "provider-override": 0,
     "behavior-map": 1,
-    lock: 2,
-    "managed-index": 3,
+    "managed-index": 2,
+    lock: 3,
     manifest: 4,
   };
 
   return [...writes].sort((left, right) => {
+    // Finish repairs to current-version state before the last outdated document can become current.
+    const byVersion = Number(outdated.has(left.path)) - Number(outdated.has(right.path));
+    if (byVersion !== 0) return byVersion;
     const byKind = order[left.kind] - order[right.kind];
     if (byKind !== 0) {
       return byKind;

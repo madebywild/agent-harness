@@ -3,22 +3,11 @@ import type { ProviderId } from "@madebywild/agent-harness-manifest";
 
 export const DELEGATED_INIT_PRESET_ID = "delegate";
 
-/**
- * Provider-specific CLI invocation details.
- *
- * Each provider needs both a non-interactive flag AND a permission-bypass flag,
- * because print/exec modes still enforce tool-use permissions by default — the
- * agent sees what to do but cannot actually write files or run commands.
- *
- * - claude: `claude -p --dangerously-skip-permissions <task>`
- * - codex:  `codex exec --full-auto <task>`
- * - copilot: `copilot -p <task>` (no known permission flag yet)
- * - cursor: `cursor-agent -p <task>` (provisional — binary name and flags unconfirmed)
- */
 const DELEGATED_INIT_COMMANDS: Record<ProviderId, { binary: string; buildArgs: (task: string) => string[] }> = {
   claude: { binary: "claude", buildArgs: (task) => ["-p", "--dangerously-skip-permissions", task] },
-  codex: { binary: "codex", buildArgs: (task) => ["exec", "--full-auto", task] },
+  codex: { binary: "codex", buildArgs: (task) => ["exec", "--sandbox", "workspace-write", task] },
   copilot: { binary: "copilot", buildArgs: (task) => ["-p", task] },
+  antigravity: { binary: "agy", buildArgs: (task) => ["-p", task] },
   cursor: { binary: "cursor-agent", buildArgs: (task) => ["-p", task] },
 };
 

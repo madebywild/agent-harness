@@ -1,4 +1,4 @@
-import matter from "gray-matter";
+import { parseFrontmatter } from "./frontmatter.js";
 import type { CanonicalCommand, Diagnostic } from "./types.js";
 
 export function parseCanonicalCommandDocument(
@@ -8,9 +8,9 @@ export function parseCanonicalCommandDocument(
 ): { canonical?: CanonicalCommand; diagnostics: Diagnostic[] } {
   const diagnostics: Diagnostic[] = [];
 
-  let parsed: matter.GrayMatterFile<string>;
+  let parsed: ReturnType<typeof parseFrontmatter>;
   try {
-    parsed = matter(raw);
+    parsed = parseFrontmatter(raw);
   } catch (error) {
     diagnostics.push({
       code: "COMMAND_FRONTMATTER_INVALID",
@@ -52,6 +52,7 @@ export function parseCanonicalCommandDocument(
       id: entityId,
       description,
       argumentHint,
+      metadata: frontmatter,
       name,
       model,
       tools,
