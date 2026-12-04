@@ -392,3 +392,5 @@ CLI and packages for sharing agent configuration across Codex, Claude, Copilot, 
 - **Production and distribution** Pushing a `vX.Y.Z` tag runs the [npm publish workflow](.github/workflows/publish-npm.yml) for the [three packages](#release). The public entry point is [npm](https://www.npmjs.com/package/@madebywild/agent-harness-framework).
 - **Release checks and recovery** Keep package versions in lockstep and use the checks and commands documented in this README.
 - **Open release questions** Registry recovery procedure.
+- **Engineering ownership** Engineering maintainer and backup are undocumented in this repository.
+- **Local and CI checks** Declared local checks include `pnpm run check`, `pnpm run lint`, `pnpm run typecheck`. A checked-in validation workflow is undocumented.
