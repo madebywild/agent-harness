@@ -382,3 +382,13 @@ See [docs/architecture.md](docs/architecture.md) for detailed design documentati
 ## License
 
 MIT
+
+## Project and release profile
+
+CLI and packages for sharing agent configuration across Codex, Claude, Copilot, and Cursor.
+
+- **Default branch** `main`.
+- **Staging and previews** Local package verification follows the repository’s quality gates. A hosted staging application is not part of the documented npm release process.
+- **Production and distribution** Pushing a `vX.Y.Z` tag runs the [npm publish workflow](.github/workflows/publish-npm.yml) for the [three packages](#release). The public entry point is [npm](https://www.npmjs.com/package/@madebywild/agent-harness-framework).
+- **Release checks and recovery** Keep package versions in lockstep and use the checks and commands documented in this README.
+- **Open release questions** Registry recovery procedure.
